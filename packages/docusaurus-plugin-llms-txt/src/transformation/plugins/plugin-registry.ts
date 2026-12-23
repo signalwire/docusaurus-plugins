@@ -14,6 +14,8 @@ import { unified } from 'unified';
 import { handlePreElement } from './code-block-handler';
 import rehypeLinks from './rehype-links';
 import rehypeTables from './rehype-tables';
+import { FILL_TAG } from '../../visibility/html-markers';
+import { toCellContent } from '../source/phrasing';
 
 import type {
   Logger,
@@ -21,7 +23,20 @@ import type {
   RehypeLinksOptions,
   PluginInput,
 } from '../../types';
+import type { LlmsOnlyContent } from '../../visibility/html-markers';
+import type { Element, Properties } from 'hast';
 import type { Processor } from 'unified';
+
+/** Put finished `<llms-only>` content where its placeholder is. */
+function fillHandlers({ fills }: LlmsOnlyContent): Record<string, never> {
+  const handler = (_state: unknown, node: Element): unknown => {
+    const { key, cell } = node.properties as Properties & { cell?: boolean };
+    const [fileId = '', index] = String(key).split('-');
+    const nodes = fills.get(fileId)?.[Number(index)]?.nodes ?? [];
+    return cell ? toCellContent(nodes) : [...nodes];
+  };
+  return { [FILL_TAG]: handler as never };
+}
 
 /**
  * Simplified plugin registry class
@@ -53,7 +68,7 @@ export class PluginRegistry {
   /**
    * Apply an array of plugins in order
    */
-  private applyPluginArray(
+  applyPluginArray(
     processor: Processor,
     logger?: Logger,
     plugins: readonly PluginInput[] = []
@@ -101,6 +116,7 @@ export class PluginRegistry {
       handlers: {
         br: () => ({ type: 'html', value: '<br />' }),
         pre: handlePreElement,
+        ...(options.llmsOnly && fillHandlers(options.llmsOnly)),
       },
     });
   }

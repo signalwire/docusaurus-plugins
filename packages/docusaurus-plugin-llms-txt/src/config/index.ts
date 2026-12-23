@@ -77,6 +77,10 @@ export function getMarkdownConfig(
   return {
     enableFiles: markdown.enableFiles ?? true,
     relativePaths: markdown.relativePaths ?? true,
+    contentSource: markdown.contentSource ?? 'html',
+    source: markdown.source ?? {},
+    onSourceFallback: markdown.onSourceFallback ?? 'log',
+    visibilityTags: markdown.visibilityTags ?? true,
     includeDocs: markdown.includeDocs ?? true,
     includeVersionedDocs: markdown.includeVersionedDocs ?? true,
     includeBlog: markdown.includeBlog ?? false,

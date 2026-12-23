@@ -23,6 +23,7 @@ import {
 import { extractHtmlMetadata, convertHtmlToMarkdown } from './html-parser';
 import { PathManager, htmlPathToMdPath } from '../filesystem/paths';
 import { saveMarkdownFile } from '../generation/markdown-writer';
+import { PageVisibilityError } from '../visibility/page';
 
 import type {
   DocInfo,
@@ -31,6 +32,7 @@ import type {
   MarkdownConversionOptions,
   CachedRouteInfo,
 } from '../types';
+import type { PageVisibility } from '../visibility/page';
 
 /**
  * Process a single HTML file → Markdown + metadata
@@ -44,7 +46,8 @@ export async function processHtmlFileWithContext(
   logger: Logger,
   siteUrl: string,
   outDir?: string,
-  routeLookup?: Map<string, CachedRouteInfo>
+  routeLookup?: Map<string, CachedRouteInfo>,
+  loadVisibility?: (_html: string) => Promise<PageVisibility | undefined>
 ): Promise<DocInfo> {
   // Use PathManager for all path operations
   const pathManager = new PathManager(path.dirname(mdOutDir), config, outDir);
@@ -58,13 +61,20 @@ export async function processHtmlFileWithContext(
     const llmsTxtConfig = getLlmsTxtConfig(config);
     const contentSelectors = markdownConfig.contentSelectors;
 
+    const llmsOnly = await loadVisibility?.(html);
+
     let title: string;
     let description: string;
     let markdown = '';
 
     // Process content if markdown files are enabled OR if llms-full.txt is
-    // enabled
-    if (markdownConfig.enableFiles || llmsTxtConfig.enableLlmsFullTxt) {
+    // enabled. Only the Markdown of a page with visibility tags tells what its
+    // title and description are.
+    if (
+      markdownConfig.enableFiles ||
+      llmsTxtConfig.enableLlmsFullTxt ||
+      llmsOnly
+    ) {
       // Full processing for individual markdown files
       const conversionOptions: MarkdownConversionOptions = {
         remarkStringify: markdownConfig.remarkStringify,
@@ -78,6 +88,7 @@ export async function processHtmlFileWithContext(
         fullConfig: config,
         logger,
         routeLookup,
+        llmsOnly,
         // Pass simplified plugin arrays to the conversion pipeline
         beforeDefaultRehypePlugins: markdownConfig.beforeDefaultRehypePlugins,
         rehypePlugins: markdownConfig.rehypePlugins,
@@ -119,6 +130,7 @@ export async function processHtmlFileWithContext(
           title,
           description,
           markdownFile: relativeMdPath,
+          processingBackend: 'html',
         };
       } else {
         // enableLlmsFullTxt is true but enableFiles is false
@@ -128,7 +140,8 @@ export async function processHtmlFileWithContext(
           htmlPath: relHtmlPath,
           title,
           description,
-          markdownContent: markdown,
+          ...(llmsTxtConfig.enableLlmsFullTxt && { markdownContent: markdown }),
+          processingBackend: 'html',
         };
       }
     } else {
@@ -137,9 +150,18 @@ export async function processHtmlFileWithContext(
       title = result.title;
       description = result.description;
 
-      return { routePath, htmlPath: relHtmlPath, title, description };
+      return {
+        routePath,
+        htmlPath: relHtmlPath,
+        title,
+        description,
+        processingBackend: 'html',
+      };
     }
   } catch (error) {
+    if (error instanceof PageVisibilityError) {
+      throw error;
+    }
     const errorMsg = getErrorMessage(error);
     const errorCause = getErrorCause(error);
 

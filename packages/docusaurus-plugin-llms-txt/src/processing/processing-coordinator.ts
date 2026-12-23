@@ -15,6 +15,7 @@ import type {
   Logger,
   CacheSchema,
   DirectoryConfig,
+  SiteConfig,
 } from '../types';
 import type { RouteConfig } from '@docusaurus/types';
 
@@ -40,12 +41,7 @@ export async function coordinateProcessing(
   useCache: boolean,
   generatedFilesDir: string,
   logger: Logger,
-  siteConfig?: {
-    title?: string;
-    url: string;
-    baseUrl: string;
-    trailingSlash?: boolean;
-  }
+  siteConfig?: SiteConfig
 ): Promise<ProcessingResult> {
   logger.debug('coordinateProcessing called');
   // Determine context and apply filtering if needed
@@ -128,6 +124,7 @@ export async function coordinateProcessing(
     directories.outDir,
     generatedFilesDir,
     siteConfig,
+    cache.routes,
     useCache
   );
 

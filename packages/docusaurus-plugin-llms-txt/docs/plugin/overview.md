@@ -29,7 +29,9 @@ This plugin bridges the gap between human-readable documentation and AI consumpt
 
 ### The Architecture Choice
 
-Rather than processing your source MDX/MD files directly, this plugin takes a sophisticated approach: it processes the final HTML output that Docusaurus generates after building your site. This architectural decision provides significant advantages over direct markdown processing.
+By default, rather than processing your source MDX/MD files directly, this plugin takes a sophisticated approach: it processes the final HTML output that Docusaurus generates after building your site. This architectural decision provides significant advantages over direct markdown processing.
+
+If your site relies on components whose HTML does not convert well, set `markdown.contentSource: 'source'` to generate Markdown from the MDX files instead, with hooks for your own components.
 
 ### Component Resolution and Data Enrichment
 

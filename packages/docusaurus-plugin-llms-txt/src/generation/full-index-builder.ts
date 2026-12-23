@@ -13,6 +13,7 @@ import { getLlmsTxtConfig, getMarkdownConfig } from '../config';
 import { buildUnifiedDocumentTree } from './index-builder';
 import {
   processMarkdownForFullContent,
+  processSourceMarkdownForFullContent,
   processAttachmentForFullContent,
 } from '../utils/full-content-processor';
 
@@ -175,11 +176,14 @@ async function processTreeNodeForFullContent(
       // Cap at H6 to respect markdown heading limits
       const documentLevel = Math.min(level + 1, 6);
       content += `${'#'.repeat(documentLevel)} ${doc.title}\n\n`;
-      const adjustedContent = processMarkdownForFullContent(
-        markdownContent,
-        remarkStringifyOptions,
-        doc.title
-      );
+      const adjustedContent =
+        doc.processingBackend === 'source'
+          ? processSourceMarkdownForFullContent(markdownContent, doc.title)
+          : processMarkdownForFullContent(
+              markdownContent,
+              remarkStringifyOptions,
+              doc.title
+            );
       content += adjustedContent;
       content += '\n\n---\n\n';
     } catch {

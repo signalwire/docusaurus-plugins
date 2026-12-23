@@ -67,7 +67,12 @@ export const INDEX_IDENTIFIER = 'index' as const;
 /** Cache file name */
 export const CACHE_FILENAME = 'cache.json' as const;
 /** Cache schema version; increment when route metadata becomes required */
-export const CACHE_SCHEMA_VERSION = 1 as const;
+export const CACHE_SCHEMA_VERSION = 2 as const;
+
+/** Markdown visibility tags */
+export const LLMS_ONLY_TAG = 'llms-only' as const;
+export const LLMS_IGNORE_TAG = 'llms-ignore' as const;
+
 /** Temporary file prefix for atomic operations */
 export const TEMP_FILE_PREFIX = '.tmp-' as const;
 /** JSON pretty print indentation */

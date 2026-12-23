@@ -7,6 +7,8 @@
 
 import path from 'path';
 
+import { toString } from 'mdast-util-to-string';
+import remarkGfm from 'remark-gfm';
 import remarkParse from 'remark-parse';
 import remarkStringify from 'remark-stringify';
 import { unified } from 'unified';
@@ -96,6 +98,46 @@ export function processMarkdownForFullContent(
     .use(remarkStringify, remarkStringifyOptions || {});
 
   return String(processor.processSync(content));
+}
+
+const sourceMarkdownParser = unified().use(remarkParse).use(remarkGfm).freeze();
+
+/**
+ * The same for Markdown generated from page source. Only the headings are
+ * edited, so tables, escapes and everything else stay as they were written.
+ */
+export function processSourceMarkdownForFullContent(
+  content: string,
+  expectedTitle: string
+): string {
+  // `transformOutput` may have added front matter, which means nothing here.
+  const text = content.replace(/^---\n[\s\S]*?\n---\n/, '');
+  const tree = sourceMarkdownParser.parse(text);
+  const [first, second] = tree.children;
+  const hasTitle =
+    first?.type === 'heading' &&
+    first.depth === 1 &&
+    toString(first).replace(/\s+/g, ' ').trim() === expectedTitle.trim();
+  let at = hasTitle
+    ? (second?.position?.start.offset ?? text.length)
+    : (first?.position?.start.offset ?? 0);
+
+  let result = '';
+  visit(tree, 'heading', (node: Heading) => {
+    const start = node.position?.start.offset ?? 0;
+    const end = node.position?.end.offset ?? 0;
+    if (start >= at) {
+      const marker = '#'.repeat(Math.min(node.depth + 2, 6));
+      const source = text.slice(start, end);
+      result +=
+        text.slice(at, start) +
+        (/^#{1,6}(?!#)/.test(source)
+          ? source.replace(/^#{1,6}/, marker)
+          : `${marker} ${source.replace(/\n[^\n]*$/, '').replace(/\s*\n\s*/g, ' ')}`);
+      at = end;
+    }
+  });
+  return result + text.slice(at);
 }
 
 /**

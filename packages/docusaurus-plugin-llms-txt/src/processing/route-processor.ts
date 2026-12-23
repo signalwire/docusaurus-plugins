@@ -11,21 +11,30 @@ import pMap from 'p-map';
 
 import { CacheManager } from '../cache/cache';
 import { validateCliContext } from '../cache/cache-strategy';
-import { hashFile } from '../cache/cache-validation';
+import { hashRouteInputs, hashRouteTable } from '../cache/cache-validation';
 import { getEffectiveConfigForRoute, getMarkdownConfig } from '../config';
+import { resolveContentSource, usesHtmlSource } from '../config/route-rules';
 import { ERROR_MESSAGES } from '../constants';
 import { getErrorMessage } from '../errors';
 import { analyzeProcessingContext } from './processing-context';
 import { validateRoutesForProcessing } from './route-validator';
 import { processHtmlFileWithContext } from '../transformation/html-file-processor';
+import { createSourceProcessor } from '../transformation/source-file-processor';
+import { loadPageVisibility } from '../visibility/page';
+import { loadTaggedSources } from '../visibility/site-files';
 
+import type { SourceProcessor } from '../transformation/source-file-processor';
 import type {
   DocInfo,
   PluginOptions,
   Logger,
   CachedRouteInfo,
   CacheSchema,
+  SiteConfig,
 } from '../types';
+import type { VisibilitySettings } from '../visibility/hide';
+import type { PageVisibility } from '../visibility/page';
+import type { TaggedSources } from '../visibility/site-files';
 import type { RouteConfig } from '@docusaurus/types';
 
 /**
@@ -37,19 +46,65 @@ function isCompleteRouteConfig(
   return 'component' in route && typeof route.component === 'string';
 }
 
+interface RouteProcessingContext {
+  readonly config: PluginOptions;
+  readonly directories: { docsDir: string; mdOutDir: string; siteDir: string };
+  readonly logger: Logger;
+  readonly siteUrl: string;
+  readonly outDir: string | undefined;
+  readonly routeLookup: Map<string, CachedRouteInfo>;
+  /** Created on first use: HTML-only builds never need it. */
+  readonly getSourceProcessor: () => SourceProcessor;
+  readonly routeTableHash: string;
+  readonly visibility: {
+    readonly settings: VisibilitySettings;
+    readonly sources: TaggedSources;
+  };
+}
+
+/** A page whose Markdown would be wrong if it came from its built HTML. */
+interface UnmarkedPage {
+  readonly routePath: string;
+  readonly reasons: readonly string[];
+}
+
+/**
+ * Whether built HTML misses markers that its Markdown would need. Sites that
+ * generate all Markdown from source build pages without any.
+ */
+function lacksMarkers(
+  { sourceFilePath }: CachedRouteInfo,
+  { config, directories, visibility }: RouteProcessingContext
+): boolean {
+  return (
+    sourceFilePath !== undefined &&
+    !usesHtmlSource(config) &&
+    visibility.sources.affected.has(
+      path.resolve(directories.siteDir, sourceFilePath)
+    )
+  );
+}
+
 /**
  * Process a single route with error handling
  */
 async function processSingleRoute(
   route: RouteConfig,
   cachedRoute: CachedRouteInfo,
-  config: PluginOptions,
-  directories: { docsDir: string; mdOutDir: string },
-  logger: Logger,
-  siteUrl: string,
-  outDir?: string,
-  routeLookup?: Map<string, CachedRouteInfo>
-): Promise<{ doc?: DocInfo; updatedCachedRoute?: CachedRouteInfo }> {
+  context: RouteProcessingContext
+): Promise<{
+  doc?: DocInfo;
+  updatedCachedRoute?: CachedRouteInfo;
+  unmarkedPage?: UnmarkedPage;
+}> {
+  const { config, directories, logger, outDir, visibility } = context;
+  const withoutOutput = (): CachedRouteInfo => {
+    // Whatever an earlier build wrote for this route is not current.
+    const { markdownFile, hash, ...routeWithoutOutput } = cachedRoute;
+    void markdownFile;
+    void hash;
+    return routeWithoutOutput;
+  };
   if (!cachedRoute.htmlPath) {
     logger.debug(`No HTML path for route: ${route.path}`);
     return {};
@@ -59,45 +114,178 @@ async function processSingleRoute(
     const fullHtmlPath = path.join(directories.docsDir, cachedRoute.htmlPath);
     const effectiveConfig = getEffectiveConfigForRoute(route.path, config);
 
-    const doc = await processHtmlFileWithContext(
+    let doc: DocInfo | undefined;
+    let sourceDependencies: readonly string[] = [];
+    let sourceFallbackReasons: readonly string[] = [];
+
+    if (resolveContentSource(cachedRoute.path, config) === 'source') {
+      const result = await context.getSourceProcessor().process(cachedRoute);
+      if (result.kind === 'source') {
+        ({ doc, dependencies: sourceDependencies } = result);
+      } else if (result.kind === 'fallback') {
+        sourceFallbackReasons = result.reasons;
+        // Editing the source may make it work, or need another fallback.
+        sourceDependencies = [cachedRoute.sourceFilePath ?? []].flat();
+        logger.debug(
+          `Source processing fallback for ${route.path}: ${result.reasons.join('; ')}`
+        );
+      }
+      if (result.kind !== 'source' && lacksMarkers(cachedRoute, context)) {
+        return {
+          updatedCachedRoute: withoutOutput(),
+          unmarkedPage: {
+            routePath: route.path,
+            reasons:
+              result.kind === 'fallback'
+                ? result.reasons
+                : ['the page has no Markdown file of its own'],
+          },
+        };
+      }
+    }
+
+    const loadVisibility = async (
+      html: string
+    ): Promise<PageVisibility | undefined> => {
+      const page = await loadPageVisibility(html, cachedRoute, {
+        ...visibility,
+        logger,
+        sourceProcessor: context.getSourceProcessor,
+      });
+      sourceDependencies = [
+        ...sourceDependencies,
+        ...(page?.dependencies ?? []),
+      ];
+      return page;
+    };
+    doc ??= await processHtmlFileWithContext(
       fullHtmlPath,
       route.path,
       effectiveConfig,
       directories.mdOutDir,
       logger,
-      siteUrl,
+      context.siteUrl,
       outDir,
-      routeLookup
+      context.routeLookup,
+      getMarkdownConfig(config).visibilityTags ? loadVisibility : undefined
     );
-
-    if (doc) {
-      const hash = await hashFile(fullHtmlPath);
-      const generateConfig = getMarkdownConfig(config);
-
-      // Note: This is a temporary CacheManager just for the update method
-      // We don't have siteConfig here, but it's not needed for
-      // updateCachedRouteWithDoc
-      const cacheManager = new CacheManager('', '', config, logger, outDir);
-
-      const updatedCachedRoute = cacheManager.updateCachedRouteWithDoc(
-        cachedRoute,
-        doc,
-        hash,
-        generateConfig.enableFiles
-      );
-
-      logger.debug(`Processed route: ${route.path}`);
-      return { doc, updatedCachedRoute };
+    if (sourceFallbackReasons.length > 0) {
+      doc = { ...doc, sourceFallbackReasons };
     }
 
-    return {};
+    const routeWithInputs = {
+      ...cachedRoute,
+      processingBackend: doc.processingBackend,
+      sourceDependencies:
+        sourceDependencies.length > 0 ? sourceDependencies : undefined,
+    };
+    const hash = await hashRouteInputs(
+      routeWithInputs,
+      directories,
+      context.routeTableHash
+    );
+    const generateConfig = getMarkdownConfig(config);
+
+    // Note: This is a temporary CacheManager just for the update method
+    // We don't have siteConfig here, but it's not needed for
+    // updateCachedRouteWithDoc
+    const cacheManager = new CacheManager(
+      directories.siteDir,
+      '',
+      config,
+      logger,
+      outDir
+    );
+
+    const updatedCachedRoute = cacheManager.updateCachedRouteWithDoc(
+      routeWithInputs,
+      doc,
+      hash,
+      generateConfig.enableFiles
+    );
+
+    logger.debug(`Processed route: ${route.path}`);
+    return { doc, updatedCachedRoute };
   } catch (error) {
     const errorMessage = getErrorMessage(error);
     logger.reportRouteError(
       ERROR_MESSAGES.ROUTE_PROCESSING_FAILED(route.path, errorMessage)
     );
-    return {};
+    return { updatedCachedRoute: withoutOutput() };
   }
+}
+
+/** Report pages that got no Markdown because it would have been wrong. */
+function reportUnmarkedPages(
+  pages: readonly UnmarkedPage[],
+  config: PluginOptions,
+  logger: Logger
+): void {
+  if (pages.length === 0) {
+    return;
+  }
+  const lines = pages.map(
+    ({ routePath, reasons }) => `- ${routePath}: ${reasons.join('; ')}`
+  );
+  logger.report(
+    getMarkdownConfig(config).onSourceFallback === 'throw'
+      ? 'throw'
+      : (config.onRouteError ?? 'warn'),
+    `No Markdown was written for ${pages.length} pages with <llms-only> or <llms-ignore> that cannot be generated from source. Fix the reasons, or give the pages a routeRules entry with contentSource: 'html':\n${lines.join('\n')}`
+  );
+}
+
+/** How many reasons, and example routes per reason, a summary lists. */
+const MAX_SUMMARY_REASONS = 20;
+const MAX_SUMMARY_EXAMPLES = 3;
+
+/**
+ * Log how many pages were generated from source, and report the ones that
+ * fell back to HTML, grouped by reason.
+ */
+function reportSourceProcessing(
+  docs: readonly DocInfo[],
+  config: PluginOptions,
+  logger: Logger
+): void {
+  const sourceDocs = docs.filter(
+    (doc) => resolveContentSource(doc.routePath, config) === 'source'
+  );
+  if (sourceDocs.length === 0) {
+    return;
+  }
+  const generated = sourceDocs.filter(
+    (doc) => doc.processingBackend === 'source'
+  ).length;
+  const fallbacks = sourceDocs.filter((doc) => doc.sourceFallbackReasons);
+  const counts = `Markdown from source: ${generated} from source, ${fallbacks.length} fell back to HTML, ${sourceDocs.length - generated - fallbacks.length} without a Markdown source`;
+
+  const { onSourceFallback } = getMarkdownConfig(config);
+  if (fallbacks.length === 0 || onSourceFallback === 'ignore') {
+    logger.info(counts);
+    return;
+  }
+  const routesByReason = new Map<string, string[]>();
+  for (const doc of fallbacks) {
+    for (const reason of doc.sourceFallbackReasons ?? []) {
+      const routes = routesByReason.get(reason) ?? [];
+      routes.push(doc.routePath);
+      routesByReason.set(reason, routes);
+    }
+  }
+  const reasons = [...routesByReason].sort(
+    ([, left], [, right]) => right.length - left.length
+  );
+  const lines = reasons
+    .slice(0, MAX_SUMMARY_REASONS)
+    .map(([reason, routes]) => {
+      const more = routes.length > MAX_SUMMARY_EXAMPLES ? ', ...' : '';
+      return `- ${reason}: ${routes.length} (${routes.slice(0, MAX_SUMMARY_EXAMPLES).join(', ')}${more})`;
+    });
+  if (reasons.length > MAX_SUMMARY_REASONS) {
+    lines.push(`- ${reasons.length - MAX_SUMMARY_REASONS} more reasons`);
+  }
+  logger.report(onSourceFallback, `${counts}. Reasons:\n${lines.join('\n')}`);
 }
 
 /**
@@ -114,7 +302,8 @@ async function processRoutesStream(
   siteUrl: string,
   existingCachedRoutes?: CachedRouteInfo[],
   outDir?: string,
-  siteConfig?: { baseUrl: string; trailingSlash?: boolean },
+  siteConfig?: SiteConfig,
+  allRoutes?: readonly CachedRouteInfo[],
   useCache = true
 ): Promise<{ docs: DocInfo[]; cachedRoutes: CachedRouteInfo[] }> {
   // Setup cache and directories
@@ -141,13 +330,70 @@ async function processRoutesStream(
     existingCachedRoutes && !needsRegeneration
       ? existingCachedRoutes
       : cacheManager.createCachedRouteInfo(routes, unlistedRoutePaths);
-  const directories = { docsDir, mdOutDir };
+  const directories = { docsDir, mdOutDir, siteDir };
 
   // Create route lookup table for link resolution
   const routeLookup = new Map<string, CachedRouteInfo>();
   for (const route of cachedRoutes) {
     routeLookup.set(route.path, route);
   }
+  // Links between source files also reach routes that are not processed.
+  const linkTargets = allRoutes ?? cachedRoutes;
+  const sourceLookup = new Map<string, CachedRouteInfo>();
+  for (const route of linkTargets) {
+    if (route.sourceFilePath) {
+      sourceLookup.set(
+        path.normalize(path.resolve(siteDir, route.sourceFilePath)),
+        route
+      );
+    }
+  }
+  // Files that exist win over the place a translation would have.
+  for (const route of linkTargets) {
+    if (route.alternateSourcePath) {
+      const file = path.normalize(
+        path.resolve(siteDir, route.alternateSourcePath)
+      );
+      if (!sourceLookup.has(file)) {
+        sourceLookup.set(file, route);
+      }
+    }
+  }
+
+  const routeTableHash = hashRouteTable(linkTargets);
+
+  let sourceProcessor: SourceProcessor | undefined;
+  const context: RouteProcessingContext = {
+    config: options,
+    directories,
+    logger,
+    siteUrl,
+    outDir,
+    routeLookup,
+    routeTableHash,
+    visibility: {
+      settings: {
+        siteDir,
+        markdown: siteConfig?.markdown,
+        admonitionKeywords:
+          getMarkdownConfig(options).source.admonitionKeywords ?? [],
+      },
+      sources: await loadTaggedSources(generatedFilesDir, siteDir),
+    },
+    getSourceProcessor: () => {
+      sourceProcessor ??= createSourceProcessor({
+        config: options,
+        siteConfig: siteConfig ?? { baseUrl: '/' },
+        siteDir,
+        outDir: outDir ?? docsDir,
+        siteUrl,
+        logger,
+        routeLookup,
+        sourceLookup,
+      });
+      return sourceProcessor;
+    },
+  };
 
   // Validate routes for processing
   const validatedRoutes = validateRoutesForProcessing(
@@ -181,7 +427,11 @@ async function processRoutesStream(
       try {
         canUseCache =
           useCache &&
-          (await cacheManager.isCachedRouteValid(cachedRoute, options));
+          (await cacheManager.isCachedRouteValid(
+            cachedRoute,
+            options,
+            routeTableHash
+          ));
       } catch (error) {
         const errorMessage = getErrorMessage(error);
         logger.debug(
@@ -200,20 +450,12 @@ async function processRoutesStream(
 
       // Process the route - TypeScript now knows route is a complete
       // RouteConfig
-      const result = await processSingleRoute(
-        route,
-        cachedRoute,
-        options,
-        directories,
-        logger,
-        siteUrl,
-        outDir,
-        routeLookup
-      );
+      const result = await processSingleRoute(route, cachedRoute, context);
 
       return {
         doc: result.doc,
         updatedCachedRoute: result.updatedCachedRoute,
+        unmarkedPage: result.unmarkedPage,
         originalIndex: index,
       };
     },
@@ -232,6 +474,13 @@ async function processRoutesStream(
     }
   });
 
+  reportUnmarkedPages(
+    results.flatMap(({ unmarkedPage }) => unmarkedPage ?? []),
+    options,
+    logger
+  );
+  reportSourceProcessing(docs, options, logger);
+
   return { docs, cachedRoutes: updatedCachedRoutes };
 }
 
@@ -249,7 +498,8 @@ export async function processDocuments(
   siteUrl: string,
   outDir?: string,
   generatedFilesDir?: string,
-  siteConfig?: { baseUrl: string; trailingSlash?: boolean },
+  siteConfig?: SiteConfig,
+  allRoutes?: readonly CachedRouteInfo[],
   useCache = true
 ): Promise<{ docs: DocInfo[]; cachedRoutes?: CachedRouteInfo[] }> {
   logger.debug(`Processing: useCache=${useCache}, routes=${routes.length}`);
@@ -284,6 +534,7 @@ export async function processDocuments(
     routesWithMetadata,
     outDir,
     siteConfig,
+    allRoutes,
     useCache
   );
 

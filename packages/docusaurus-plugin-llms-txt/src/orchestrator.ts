@@ -51,28 +51,41 @@ export async function orchestrateProcessing(
   );
   const cache = await cacheManager.loadCache();
 
-  // Use enhanced cached routes if provided (build-time with metadata)
-  let finalCache = cache;
-  if (enhancedCachedRoutes) {
-    finalCache = {
-      ...cache,
-      routes: enhancedCachedRoutes,
-    };
-    logger.debug(
-      `Using enhanced cached routes with metadata: ${enhancedCachedRoutes.length} routes`
-    );
-  }
-
   // Determine processing context and cache strategy
   const isCliContext = routes.length === 0;
   const cacheStrategy = analyzeCacheStrategy(
     cacheManager,
-    cache, // Use original cache for comparison, not the enhanced one
+    cache,
     config,
     isCliContext,
     logger,
     isCliContext ? undefined : routes.length // Only pass route count for build context
   );
+
+  // Use enhanced cached routes if provided (build-time with metadata)
+  let finalCache = cache;
+  if (enhancedCachedRoutes) {
+    const previousRoutes = new Map(
+      cacheStrategy.useCache
+        ? cache.routes.map((route) => [route.path, route] as const)
+        : []
+    );
+    finalCache = {
+      ...cache,
+      // Keep prior hashes/output metadata while refreshing route metadata
+      // supplied by the current Docusaurus build. Without this merge every
+      // postBuild invocation discards the very fields route validation needs.
+      // A cache that is not used must not leak in: its `markdownFile` would
+      // tell the copy button about files this build does not write.
+      routes: enhancedCachedRoutes.map((route) => ({
+        ...previousRoutes.get(route.path),
+        ...route,
+      })),
+    };
+    logger.debug(
+      `Using enhanced cached routes with metadata: ${enhancedCachedRoutes.length} routes`
+    );
+  }
 
   logger.info(
     `Cache strategy: ${cacheStrategy.useCache ? 'use cache' : 'rebuild'} (${cacheStrategy.reason})`

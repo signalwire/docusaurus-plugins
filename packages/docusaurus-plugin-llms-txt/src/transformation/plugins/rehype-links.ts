@@ -205,11 +205,24 @@ function processAnchorElement(
     return;
   }
 
-  const href = String(node.properties.href);
+  node.properties.href = transformMarkdownLink(
+    String(node.properties.href),
+    options
+  );
+}
+
+/** Apply the same internal-link policy used by the HTML conversion backend. */
+export function transformMarkdownLink(
+  href: string,
+  options: RehypeLinksOptions
+): string {
+  if (shouldSkipLinkTransformation(options)) {
+    return href;
+  }
 
   // Only transform internal links
   if (!isInternalLink(href)) {
-    return;
+    return href;
   }
 
   // Check if the link is excluded
@@ -218,15 +231,12 @@ function processAnchorElement(
   if (isExcluded) {
     const excludedOptions = getExcludedLinkOptions(options);
     if (excludedOptions) {
-      const transformedHref = transformInternalLink(href, excludedOptions);
-      node.properties.href = transformedHref;
+      return transformInternalLink(href, excludedOptions);
     }
-    return;
+    return href;
   }
 
-  // Transform non-excluded links normally
-  const transformedHref = transformInternalLink(href, options);
-  node.properties.href = transformedHref;
+  return transformInternalLink(href, options);
 }
 
 /**

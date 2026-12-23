@@ -26,16 +26,18 @@ second copy of the Docusaurus application. The directly imported build helpers `
 
 ## How It Works
 
-This plugin processes your **final HTML output** after Docusaurus builds your site, not your source
-MDX/MD files. This approach captures fully rendered components, resolved data, and processed content
-that only exists after build time. The HTML is then converted through a sophisticated pipeline that
-extracts clean content, processes it through rehype/remark transformations, and outputs pristine
-markdown optimized for AI consumption.
+By default, this plugin processes the **final HTML output** after Docusaurus builds your site. This
+captures rendered components, resolved data, and content that only exists after build time. With
+[`contentSource: 'source'`](#markdown-from-source) it uses the original Markdown/MDX files instead
+and falls back to the final HTML for pages that need Docusaurus rendering. Either way it runs after
+the build, when Docusaurus exposes the final routes.
 
 ## Features
 
 - 🔄 **HTML to Markdown Conversion**: Automatically converts your Docusaurus HTML pages to clean
   markdown files
+- 🧩 **Markdown from Source**: Optionally generates Markdown from your MDX files, with hooks for
+  your own React components and API pages
 - 📝 **llms.txt Generation**: Creates a comprehensive index file with links to all your
   documentation
 - 🗂️ **Section-Based Organization**: Intuitive section-based organization with route precedence
@@ -105,6 +107,9 @@ ensuring related content stays grouped together (e.g., `/api/methods/*` before `
 
 HTML → Content Extraction (CSS selectors) → HTML Processing (rehype) → Markdown Conversion (remark)
 → Clean Output
+
+With `contentSource: 'source'`: MDX → `source` hooks → Markdown processing (remark) → Clean Output.
+See [Markdown from source](#markdown-from-source).
 
 ### Route Patterns
 
@@ -185,6 +190,236 @@ Build your site and the plugin will automatically generate:
 
 - `build/llms.txt` - Hierarchical index of your documentation
 - `build/**/*.md` - Individual markdown files for each page (mirrors your route structure)
+
+## LLM content visibility
+
+Two tags decide who gets a piece of content. They work in every Markdown file of the site as soon as
+the plugin is installed: docs, versioned docs, blog posts, pages and partials.
+
+```mdx
+Shared content.
+
+<llms-ignore>
+
+## Try it
+
+<InteractiveDemo />
+
+</llms-ignore>
+
+<llms-only>
+
+The demo on this page sends `GET /users` and prints the response.
+
+</llms-only>
+
+Also inline: humans see <llms-ignore>this</llms-ignore><llms-only>that</llms-only>.
+```
+
+| Output                                        | `<llms-only>` | `<llms-ignore>` |
+| --------------------------------------------- | ------------- | --------------- |
+| HTML, JavaScript, table of contents, feeds    | Absent        | Included        |
+| Page titles and descriptions in HTML          | Absent        | Included        |
+| Per-page `.md` files and `llms-full.txt`      | Included      | Absent          |
+| Titles and extracted descriptions, `llms.txt` | Included      | Absent          |
+
+The tags are applied to the source text before Docusaurus compiles it, in `docusaurus build` and
+`docusaurus start`. The content of `<llms-only>` never enters a bundle, and `<llms-ignore>` leaves
+no wrapper element behind. Tags shown in code blocks and inline code stay as they are. Files without
+the tags are not changed.
+
+After a build the plugin checks every HTML and JavaScript file and fails if a tag or the text of an
+`<llms-only>` is in there.
+
+Nested tags are resolved from the inside out:
+
+| Nesting                                | Markdown                                                        |
+| -------------------------------------- | --------------------------------------------------------------- |
+| `<llms-only>` inside `<llms-only>`     | The inner content is unwrapped and included once.               |
+| `<llms-ignore>` inside `<llms-only>`   | The ignored content is removed from the included outer content. |
+| `<llms-only>` inside `<llms-ignore>`   | The entire ignored outer content is removed.                    |
+| `<llms-ignore>` inside `<llms-ignore>` | The entire ignored outer content is removed.                    |
+
+### Rules for the tags
+
+- They take no attributes and need a closing tag. A mistake fails the build with file and line.
+- They wrap Markdown, not code: they cannot be used in `{expressions}` or in `export`ed JSX.
+- A footnote defined inside `<llms-only>` can only be used there. Link definitions
+  (`[name]: ./page.md`) can be shared, and stay in the page if something else uses them.
+- Prefer an explicit `description` in the front matter of a page that starts with one of the tags.
+  Without one, humans get the first visible text.
+
+### Tags and Markdown from HTML
+
+With `contentSource: 'html'` the HTML of a tagged page contains an empty
+`<template data-llms="...">` where Markdown differs. It holds an opaque id, never content. The
+content is read from the source file after the build and rendered like
+[Markdown from source](#markdown-from-source), including your `source.components`. Two places are
+not supported there, because the page does not render markers in them:
+
+- Directly inside a component that only accepts certain children, such as `<Tabs>`. Put the tag
+  inside `<TabItem>`.
+- In the `#` heading of a blog post. The build prints a warning.
+
+With `contentSource: 'source'` pages contain no markers. If such a page has to fall back to HTML, or
+a React page imports a tagged Markdown file, no Markdown is written for it, and
+[`onSourceFallback`](#markdownoptions) decides how that is reported. To generate its Markdown from
+HTML, give it a [route rule](#routerule) with `contentSource: 'html'`.
+
+Set `markdown.visibilityTags: false` to turn all of this off, for example if your site has
+components of its own for these tags.
+
+## Markdown from source
+
+By default Markdown is generated from the built HTML. Set `contentSource: 'source'` to generate it
+from each page's `.md`/`.mdx` file instead. Source keeps what HTML loses, such as code block
+languages, tables and component structure, and lets you decide what your own components become.
+
+```typescript
+{
+  markdown: {
+    contentSource: 'source', // 'html' is the default
+    routeRules: [
+      // Per route, in either direction. The most specific rule that sets it wins.
+      { route: '/docs/legacy/**', contentSource: 'html' },
+    ],
+  },
+}
+```
+
+Setting it back to `'html'` restores the previous output: `source` is only read for routes that use
+source, and the options that work on HTML (`contentSelectors`, `rehypeProcessTables` and the rehype
+plugins) only apply to HTML routes. `remarkPlugins`, `beforeDefaultRemarkPlugins`, `remarkGfm` and
+`remarkStringify` apply to both.
+
+What you get without further options:
+
+- Every document starts with one `# Title`: the page's own H1, else the front matter `title`.
+- Imported `.md`/`.mdx` partials are inlined, including nested ones, `props` and `props.children`.
+- `import`, `export`, MDX comments, HTML comments and heading ids (`{#id}`) are dropped.
+- Static expressions such as `{version}` with `export const version = '2.1'` are evaluated. They are
+  read from the syntax tree; no page code runs.
+- Code blocks are copied verbatim. The info string is reduced to the language.
+- HTML written as JSX (`<br />`, `<img>`, `<table>`, `<details>`, ...) becomes Markdown.
+- Admonitions become quotes: `> **Note:** ...`.
+- Links to source files and to routes follow `relativePaths` and `enableFiles`, as in HTML mode.
+- Local images link to their built copy.
+
+Docs, versioned docs, blog posts and Markdown pages have a source file. Generated index pages, tag
+pages, blog lists and React pages do not: they use HTML, unless [`renderPage`](#whole-pages) returns
+something for them.
+
+### Fallback to HTML
+
+A page that needs something only the built site knows uses the built HTML instead. Typical reasons
+are a component without a rule, an expression that calls code, an unresolved partial or file link,
+and an error thrown by one of your hooks. Reasons are logged as a summary after processing:
+
+```text
+Markdown from source: 47 from source, 1 fell back to HTML, 14 without a Markdown source. Reasons:
+- component <PricingTable>: 1 (/docs/pricing)
+```
+
+Use `onSourceFallback: 'throw'` to fail a build that has fallbacks, or
+`source.unknownComponents: 'unwrap'` to never fall back for such content.
+
+A hook that throws, or returns something else than documented, only affects its own page. A hook
+that never settles blocks the build: a warning names the page every 30 seconds.
+
+### Components
+
+`source.components` maps a tag name to `'unwrap'` (keep the children), `'remove'`, or a handler:
+
+```typescript
+import type {
+  ComponentHandler,
+  SourceOptions,
+} from '@signalwire/docusaurus-plugin-llms-txt/public';
+
+// <TabItem label="npm">...</TabItem>
+const TabItem: ComponentHandler = async (node, ctx) => {
+  const { label, value } = ctx.attributes(node);
+  return [
+    {
+      type: 'paragraph',
+      children: [{ type: 'strong', children: [{ type: 'text', value: String(label ?? value) }] }],
+    },
+    ...(await ctx.children(node)),
+  ];
+};
+
+// <Endpoint method="GET" path="/users" />
+const Endpoint: ComponentHandler = (node, ctx) => {
+  const { method, path } = ctx.attributes(node);
+  return path ? `**Endpoint:** \`${method} ${path}\`` : undefined;
+};
+
+const source: SourceOptions = {
+  components: { Tabs: 'unwrap', TabItem, Endpoint, Icon: 'remove' },
+};
+```
+
+A handler returns, or resolves to:
+
+| Return value                 | Result                                                                                |
+| ---------------------------- | ------------------------------------------------------------------------------------- |
+| `MdastNode` or `MdastNode[]` | Used in place of the element. MDX nodes in it are processed.                          |
+| `string`                     | Parsed as Markdown (CommonMark and GFM). `{` and `<` are plain text or HTML, not MDX. |
+| `null`                       | The element is removed.                                                               |
+| `undefined`                  | Not handled: built-in handling applies, then `unknownComponents`.                     |
+
+Rules also apply to partials (by the name they are imported as), to HTML elements (`img`, `kbd`) and
+to `Admonition`, which stands for `:::` blocks with the attributes `type` and `title`. A handler can
+be called for an inline element (`node.type === 'mdxJsxTextElement'`), a heading or a table cell.
+Block results are flattened where only inline content fits, so handlers need no special case.
+
+Adjacent lists in one document alternate between `-` and `*` markers, as Markdown requires. Return a
+single `list` with several `listItem` children where you want one list.
+
+### Whole pages
+
+`source.renderPage` runs before a page is parsed and can replace it, for example with Markdown
+written from an OpenAPI file. Return a Markdown string, an mdast root, or `undefined` for normal
+processing. It is also called for routes without a Markdown source, where `ctx.sourcePath` is
+`undefined` or a `.tsx`/`.jsx` file, `ctx.frontMatter` is `{}`, and `ctx.title` and
+`ctx.description` come from the built page.
+
+```typescript
+const source: SourceOptions = {
+  renderPage: (ctx) => {
+    const operation = operations[String(ctx.frontMatter.operationId)];
+    if (!operation) {
+      return undefined;
+    }
+    return `# ${ctx.title}\n\n\`${operation.method} ${operation.path}\`\n\n${operation.description}`;
+  },
+  // Last step for every document: the text that is written to the file.
+  transformOutput: (markdown, ctx) => `${markdown}\nSource: https://example.com${ctx.routePath}\n`,
+  // The hooks read this file, so its hash belongs to the cache key.
+  cacheKey: openApiFileHash,
+};
+```
+
+### Order of steps
+
+1. `renderPage`. What it returns replaces the file, and parsing is skipped.
+2. The file is parsed the way your site does it: `markdown.format`, `parseFrontMatter`,
+   `preprocessor` and `mdx1Compat` of the Docusaurus config are honored, and visibility tags are
+   applied. Then `source.remarkPlugins` run, while JSX nodes and code block info strings are still
+   present. Use them for syntax such as `remark-math`, or to turn `title="..."` of a code block into
+   text. They also run for partials and for strings that hooks return or parse.
+3. Components, partials, expressions and admonitions become plain Markdown nodes.
+4. The title and the optional description are added.
+5. `markdown.beforeDefaultRemarkPlugins` and `markdown.remarkPlugins` run, and links are resolved.
+6. The document is serialized and passed to `transformOutput`.
+
+### Caching
+
+A page is generated again when its source file, an inlined partial, a local image or the set of
+routes changes. Any change of the plugin options, including the code of your hooks, regenerates
+every page. Data that hooks read from elsewhere is invisible to the plugin: pass a hash of it as
+`source.cacheKey`. The same goes for values captured by a closure and for modules that a hook
+imports.
 
 ### Advanced Configuration
 
@@ -293,25 +528,73 @@ These options control plugin behavior and error handling.
 
 Generate individual .md files for each page.
 
-| Property                     | Type                        | Required | Default                                                                                         | Description                                                                                                                                                                                                           |
-| ---------------------------- | --------------------------- | -------- | ----------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `enableFiles`                | `boolean`                   | ❌       | `true`                                                                                          | Generate .md files. Disable to skip file generation entirely.                                                                                                                                                         |
-| `relativePaths`              | `boolean`                   | ❌       | `true`                                                                                          | Use relative paths (`./docs/intro.md`) vs absolute URLs (`https://site.com/docs/intro`).                                                                                                                              |
-| `includeDocs`                | `boolean`                   | ❌       | `true`                                                                                          | Include documentation pages.                                                                                                                                                                                          |
-| `includeVersionedDocs`       | `boolean`                   | ❌       | `true`                                                                                          | Include older doc versions. Disable to only process current version.                                                                                                                                                  |
-| `includeBlog`                | `boolean`                   | ❌       | `false`                                                                                         | Include blog posts.                                                                                                                                                                                                   |
-| `includePages`               | `boolean`                   | ❌       | `false`                                                                                         | Include standalone pages from `src/pages/`.                                                                                                                                                                           |
-| `includeGeneratedIndex`      | `boolean`                   | ❌       | `true`                                                                                          | Include auto-generated category index pages.                                                                                                                                                                          |
-| `excludeRoutes`              | `string[]`                  | ❌       | See [default excludes](#default-excluded-routes)                                                | Glob patterns to exclude routes from markdown generation. Defaults include common Docusaurus pages like `/search`, `/blog/tags/**`, `/blog/archive`, etc. Add your own patterns like `['/admin/**', '/internal/**']`. |
-| `contentSelectors`           | `string[]`                  | ❌       | `['.theme-doc-markdown', 'main .container .col', 'main .theme-doc-wrapper', 'article', 'main']` | CSS selectors to find main content. First match wins.                                                                                                                                                                 |
-| `routeRules`                 | [`RouteRule[]`](#routerule) | ❌       | `[]`                                                                                            | Override selectors for specific routes. See [RouteRule](#routerule).                                                                                                                                                  |
-| `remarkStringify`            | `object`                    | ❌       | `{}`                                                                                            | Markdown formatting options. See [remark-stringify](https://github.com/remarkjs/remark/tree/main/packages/remark-stringify#options).                                                                                  |
-| `remarkGfm`                  | `boolean \| object`         | ❌       | `true`                                                                                          | Enable GitHub Flavored Markdown (tables, strikethrough, task lists).                                                                                                                                                  |
-| `rehypeProcessTables`        | `boolean`                   | ❌       | `true`                                                                                          | Convert HTML tables to markdown. Disable for complex tables.                                                                                                                                                          |
-| `beforeDefaultRehypePlugins` | `PluginInput[]`             | ❌       | `[]`                                                                                            | Custom rehype plugins to run BEFORE defaults.                                                                                                                                                                         |
-| `rehypePlugins`              | `PluginInput[]`             | ❌       | `[]`                                                                                            | Custom rehype plugins that REPLACE defaults. Use with caution.                                                                                                                                                        |
-| `beforeDefaultRemarkPlugins` | `PluginInput[]`             | ❌       | `[]`                                                                                            | Custom remark plugins to run BEFORE defaults.                                                                                                                                                                         |
-| `remarkPlugins`              | `PluginInput[]`             | ❌       | `[]`                                                                                            | Custom remark plugins that REPLACE defaults. Use with caution.                                                                                                                                                        |
+| Property                     | Type                                           | Required | Default                                                                                         | Description                                                                                                                                                                                                           |
+| ---------------------------- | ---------------------------------------------- | -------- | ----------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `enableFiles`                | `boolean`                                      | ❌       | `true`                                                                                          | Generate .md files. Disable to skip file generation entirely.                                                                                                                                                         |
+| `relativePaths`              | `boolean`                                      | ❌       | `true`                                                                                          | Use relative paths (`./docs/intro.md`) vs absolute URLs (`https://site.com/docs/intro`).                                                                                                                              |
+| `contentSource`              | `'html'` \| `'source'`                         | ❌       | `'html'`                                                                                        | Generate Markdown from the built HTML or from the page's `.md`/`.mdx` file. See [Markdown from source](#markdown-from-source).                                                                                        |
+| `source`                     | [`SourceOptions`](#sourceoptions)              | ❌       | `{}`                                                                                            | Options for `contentSource: 'source'`.                                                                                                                                                                                |
+| `onSourceFallback`           | `'ignore'` \| `'log'` \| `'warn'` \| `'throw'` | ❌       | `'log'`                                                                                         | How to report pages with `contentSource: 'source'` that fell back to HTML. `'throw'` fails the build after all pages were processed.                                                                                  |
+| `includeDocs`                | `boolean`                                      | ❌       | `true`                                                                                          | Include documentation pages.                                                                                                                                                                                          |
+| `includeVersionedDocs`       | `boolean`                                      | ❌       | `true`                                                                                          | Include older doc versions. Disable to only process current version.                                                                                                                                                  |
+| `includeBlog`                | `boolean`                                      | ❌       | `false`                                                                                         | Include blog posts.                                                                                                                                                                                                   |
+| `includePages`               | `boolean`                                      | ❌       | `false`                                                                                         | Include standalone pages from `src/pages/`.                                                                                                                                                                           |
+| `includeGeneratedIndex`      | `boolean`                                      | ❌       | `true`                                                                                          | Include auto-generated category index pages.                                                                                                                                                                          |
+| `excludeRoutes`              | `string[]`                                     | ❌       | See [default excludes](#default-excluded-routes)                                                | Glob patterns to exclude routes from markdown generation. Defaults include common Docusaurus pages like `/search`, `/blog/tags/**`, `/blog/archive`, etc. Add your own patterns like `['/admin/**', '/internal/**']`. |
+| `contentSelectors`           | `string[]`                                     | ❌       | `['.theme-doc-markdown', 'main .container .col', 'main .theme-doc-wrapper', 'article', 'main']` | CSS selectors to find main content. First match wins.                                                                                                                                                                 |
+| `visibilityTags`             | `boolean`                                      | ❌       | `true`                                                                                          | Apply `<llms-only>` and `<llms-ignore>`. See [LLM content visibility](#llm-content-visibility).                                                                                                                       |
+| `routeRules`                 | [`RouteRule[]`](#routerule)                    | ❌       | `[]`                                                                                            | Override selectors for specific routes. See [RouteRule](#routerule).                                                                                                                                                  |
+| `remarkStringify`            | `object`                                       | ❌       | `{}`                                                                                            | Markdown formatting options. See [remark-stringify](https://github.com/remarkjs/remark/tree/main/packages/remark-stringify#options).                                                                                  |
+| `remarkGfm`                  | `boolean \| object`                            | ❌       | `true`                                                                                          | Enable GitHub Flavored Markdown (tables, strikethrough, task lists).                                                                                                                                                  |
+| `rehypeProcessTables`        | `boolean`                                      | ❌       | `true`                                                                                          | Convert HTML tables to markdown. Disable for complex tables.                                                                                                                                                          |
+| `beforeDefaultRehypePlugins` | `PluginInput[]`                                | ❌       | `[]`                                                                                            | Custom rehype plugins to run BEFORE defaults.                                                                                                                                                                         |
+| `rehypePlugins`              | `PluginInput[]`                                | ❌       | `[]`                                                                                            | Custom rehype plugins that REPLACE defaults. Use with caution.                                                                                                                                                        |
+| `beforeDefaultRemarkPlugins` | `PluginInput[]`                                | ❌       | `[]`                                                                                            | Custom remark plugins to run BEFORE defaults.                                                                                                                                                                         |
+| `remarkPlugins`              | `PluginInput[]`                                | ❌       | `[]`                                                                                            | Custom remark plugins that REPLACE defaults. Use with caution.                                                                                                                                                        |
+
+---
+
+### SourceOptions
+
+Options under `markdown.source`, read when `contentSource` is `'source'`. See
+[Markdown from source](#markdown-from-source).
+
+| Property             | Type                                                       | Required | Default      | Description                                                                                                                                                                                                                                                                             |
+| -------------------- | ---------------------------------------------------------- | -------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `components`         | `Record<string, ComponentHandler \| 'unwrap' \| 'remove'>` | ❌       | `{}`         | How to render JSX elements, by tag name (`Card`, `Tabs.Item`, `img`).                                                                                                                                                                                                                   |
+| `unknownComponents`  | `'fallback'` \| `'unwrap'` \| `'remove'`                   | ❌       | `'fallback'` | What to do with components without a rule: use HTML for the whole page, keep their children, or drop them. With `'unwrap'` and `'remove'`, expressions and partials that cannot be resolved are dropped and unresolved links stay as authored. Syntax and hook errors always fall back. |
+| `renderPage`         | `(ctx: SourceContext) => string \| MdastRoot \| undefined` | ❌       | -            | Take over a whole page. May be async.                                                                                                                                                                                                                                                   |
+| `remarkPlugins`      | `PluginInput[]`                                            | ❌       | `[]`         | Run on the source tree, before components are handled.                                                                                                                                                                                                                                  |
+| `transformOutput`    | `(markdown: string, ctx: SourceContext) => string`         | ❌       | -            | Last step per document. May be async.                                                                                                                                                                                                                                                   |
+| `titleHeading`       | `boolean`                                                  | ❌       | `true`       | Make every document start with `# Title`.                                                                                                                                                                                                                                               |
+| `description`        | `'omit'` \| `'paragraph'` \| `'blockquote'`                | ❌       | `'omit'`     | Emit the front matter description under the title.                                                                                                                                                                                                                                      |
+| `links`              | `'resolve'` \| `'preserve'`                                | ❌       | `'resolve'`  | `'resolve'` applies `relativePaths` and `enableFiles` to internal links. `'preserve'` keeps URLs as authored, except that links to `.md`/`.mdx` files become the URL of the target page.                                                                                                |
+| `aliases`            | `Record<string, string>`                                   | ❌       | `{}`         | Import aliases for partials, as directories relative to the site directory: `{ '@snippets': '../snippets' }`. `@site` is built in. Partials are only read from the site directory and these directories.                                                                                |
+| `admonitionKeywords` | `string[]`                                                 | ❌       | `[]`         | Keywords added to the Docusaurus admonitions.                                                                                                                                                                                                                                           |
+| `cacheKey`           | `string`                                                   | ❌       | -            | Changes when data read by your hooks changes.                                                                                                                                                                                                                                           |
+
+#### SourceContext
+
+Passed to component handlers, `renderPage` and `transformOutput`.
+
+| Property                      | Type                      | Description                                                                                                                       |
+| ----------------------------- | ------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `sourcePath`                  | `string \| undefined`     | Absolute path of the page's source file.                                                                                          |
+| `routePath`                   | `string`                  | Route path, including `baseUrl`.                                                                                                  |
+| `siteDir`                     | `string`                  | Absolute path of the site directory.                                                                                              |
+| `frontMatter`                 | `Record<string, unknown>` | The page's front matter. Inside a partial this is still the page's.                                                               |
+| `content`                     | `string`                  | The page's text without front matter.                                                                                             |
+| `title`                       | `string`                  | Front matter title, else the page's H1, else the file name.                                                                       |
+| `description`                 | `string \| undefined`     | Front matter description.                                                                                                         |
+| `logger`                      | `Logger`                  | The plugin's logger.                                                                                                              |
+| `attributes(node)`            | `Record<string, unknown>` | Attribute values of an element. Static expressions and names bound by `export const` are evaluated; other values are `undefined`. |
+| `children(node)`              | `Promise<MdastNode[]>`    | The element's children as finished Markdown nodes.                                                                                |
+| `parse(markdown, { format })` | `Promise<MdastNode[]>`    | Parse a string into finished Markdown nodes. `format` is `'mdx'` (default) or `'md'`.                                             |
+| `toMarkdown(nodes)`           | `string`                  | Serialize nodes.                                                                                                                  |
+
+The types `SourceOptions`, `SourceContext`, `ComponentHandler`, `RenderPage`, `TransformOutput`,
+`MdastNode`, `MdastRoot` and `MdxJsxElement` are exported from
+`@signalwire/docusaurus-plugin-llms-txt/public`.
 
 ---
 
@@ -408,10 +691,11 @@ Customize content extraction for specific routes (separate from section assignme
 }
 ```
 
-| Property           | Type       | Required | Description                           |
-| ------------------ | ---------- | -------- | ------------------------------------- |
-| `route`            | `string`   | ✅       | Glob pattern matching routes.         |
-| `contentSelectors` | `string[]` | ❌       | CSS selectors for content extraction. |
+| Property           | Type                   | Required | Description                                         |
+| ------------------ | ---------------------- | -------- | --------------------------------------------------- |
+| `route`            | `string`               | ✅       | Glob pattern matching routes.                       |
+| `contentSelectors` | `string[]`             | ❌       | CSS selectors for content extraction.               |
+| `contentSource`    | `'html'` \| `'source'` | ❌       | Override `markdown.contentSource` for these routes. |
 
 **Note:** Use `RouteRule` (in `markdown.routeRules`) for processing customization. Use
 `SectionRoute` (in `sections[].routes`) for section assignment.

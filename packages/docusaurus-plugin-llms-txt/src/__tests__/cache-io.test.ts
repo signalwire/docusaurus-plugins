@@ -10,9 +10,10 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { CacheIO } from '../cache/cache-io';
+import { CACHE_SCHEMA_VERSION } from '../constants';
 
 jest.mock('../constants', () => ({
-  CACHE_SCHEMA_VERSION: 1,
+  CACHE_SCHEMA_VERSION: 2,
   JSON_INDENT: 2,
   TEMP_FILE_PREFIX: '.tmp-',
 }));
@@ -40,7 +41,7 @@ describe('CacheIO schema validation', () => {
   it('loads a cache with the current schema and unlisted metadata', async () => {
     const cachePath = await createCachePath();
     const cache = {
-      schemaVersion: 1,
+      schemaVersion: CACHE_SCHEMA_VERSION,
       pluginVersion: 'test',
       configHash: 'hash',
       routes: [
@@ -79,7 +80,7 @@ describe('CacheIO schema validation', () => {
     const cacheIO = new CacheIO(cachePath, { warn });
 
     await expect(cacheIO.loadCache()).resolves.toEqual({
-      schemaVersion: 1,
+      schemaVersion: CACHE_SCHEMA_VERSION,
       pluginVersion: '',
       configHash: '',
       routes: [],

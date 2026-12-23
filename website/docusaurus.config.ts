@@ -2,6 +2,7 @@ import { themes as prismThemes } from 'prism-react-renderer';
 import type { Config } from '@docusaurus/types';
 import type * as Preset from '@docusaurus/preset-classic';
 import type { PluginOptions } from '@signalwire/docusaurus-plugin-llms-txt/public';
+import llmsSource from './llms-source';
 // This runs in Node.js - Don't use client-side code here (browser APIs, JSX...)
 
 const config: Config = {
@@ -59,6 +60,11 @@ const config: Config = {
         markdown: {
           enableFiles: true,
           relativePaths: true,
+          // Generate Markdown from the MDX files. Set this to 'html' to compare
+          // with the output of the built pages.
+          contentSource: 'source',
+          source: llmsSource,
+          onSourceFallback: 'log',
           includeBlog: true,
           includePages: true,
           includeDocs: true,
@@ -72,6 +78,11 @@ const config: Config = {
           // Content processing and transformation
           routeRules: [
             // Global route rules for cross-cutting concerns only
+            {
+              // This page shows the visibility tags with the other backend.
+              route: '/docs/llms-visibility-html-fallback',
+              contentSource: 'html',
+            },
           ],
         },
 

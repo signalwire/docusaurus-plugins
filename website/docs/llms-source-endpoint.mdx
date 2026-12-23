@@ -1,0 +1,17 @@
+---
+title: Create a call
+description: Start an outbound call.
+sidebar_position: 10
+endpoint:
+  method: POST
+  path: /v2/calls
+  parameters:
+    to: Number to call, in E.164 format.
+    from: Caller ID. Must be a number you own.
+---
+
+import EndpointExample from '@site/src/components/EndpointExample';
+
+The page readers see is built from components. Its Markdown is written by `renderPage` from the `endpoint` front matter.
+
+<EndpointExample method={frontMatter.endpoint.method} path={frontMatter.endpoint.path} />

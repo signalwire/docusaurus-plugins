@@ -26,6 +26,24 @@ export type {
   PluginInput,
 } from './public';
 
+export type {
+  ComponentHandler,
+  ComponentHandlerResult,
+  ComponentRule,
+  ContentSource,
+  MdastNode,
+  MdastRoot,
+  MdxJsxElement,
+  OnSourceFallback,
+  RenderPage,
+  RenderPageResult,
+  SourceContext,
+  SourceOptions,
+  SourceParseOptions,
+  TransformOutput,
+  UnknownComponentsPolicy,
+} from './source';
+
 export { isPluginError, pluginOptionsSchema } from './public';
 
 // ============================================================================
@@ -45,6 +63,8 @@ export type {
 
   // Processing configuration
   ProcessingConfig,
+  SiteConfig,
+  SiteMarkdownConfig,
   ProcessingResult,
 
   // Transformation

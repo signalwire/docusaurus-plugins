@@ -4,6 +4,8 @@
  * This source code is licensed under the MIT license found in the
  * LICENSE file in the root directory of this source tree.
  */
+import { fileURLToPath } from 'url';
+
 import { flattenRoutes, normalizeUrl } from '@docusaurus/utils';
 import * as fs from 'fs-extra';
 
@@ -15,18 +17,30 @@ import {
   validateUserInputs,
   collectAllAttachments,
 } from './config';
+import { usesHtmlSource } from './config/route-rules';
 import { ERROR_MESSAGES, PLUGIN_NAME } from './constants';
 import { generateCopyContentJson } from './copy-button/json-generator';
 import { collectUnlistedRoutePaths } from './discovery/content-visibility';
+import { addTranslatedSources } from './discovery/translated-sources';
 import { getErrorMessage, createConfigError, isPluginError } from './errors';
 import { PathManager } from './filesystem/paths';
 import { createPluginLogger } from './logging';
 import { orchestrateProcessing } from './orchestrator';
 import { AttachmentProcessor } from './processing/attachment-processor';
 import { pluginOptionsSchema } from './types';
+import { hideFromMetadata } from './visibility/front-matter';
+import { auditBuiltVisibility } from './visibility/html-audit';
+import {
+  loadTaggedFiles,
+  saveTaggedSources,
+  withImporters,
+} from './visibility/site-files';
+import { visibilityWebpackConfig } from './visibility/webpack';
 
 import type { ProcessedAttachment } from './processing/attachment-processor';
 import type { PluginOptions } from './types';
+import type { VisibilitySettings } from './visibility/hide';
+import type { MarkdownImporters } from './visibility/site-files';
 import type {
   LoadContext,
   Plugin,
@@ -196,11 +210,37 @@ export default function llmsTxtPlugin(
     });
   }
 
+  const { visibilityTags, source } = getMarkdownConfig(config);
+  const visibilitySettings: VisibilitySettings = {
+    siteDir: context.siteDir,
+    markdown: context.siteConfig.markdown,
+    admonitionKeywords: source.admonitionKeywords ?? [],
+  };
+  const importers: MarkdownImporters = new Map();
+  if (visibilityTags) {
+    hideFromMetadata(context.siteConfig.markdown, visibilitySettings);
+  }
+
   // Generate timestamp for JSON filename at plugin initialization
   const buildTimestamp = Date.now();
 
   return {
     name,
+
+    configureWebpack(webpackConfig) {
+      return visibilityTags
+        ? visibilityWebpackConfig({
+            config: webpackConfig as { experiments?: { cache?: unknown } },
+            loader: fileURLToPath(
+              new URL('./visibility/loader.js', import.meta.url)
+            ),
+            settings: visibilitySettings,
+            readsHtml: usesHtmlSource(config),
+            generatedFilesDir: context.generatedFilesDir,
+            importers,
+          })
+        : {};
+    },
 
     // Provide JSON URL and config to components via global data
     contentLoaded({ actions }): void {
@@ -247,12 +287,37 @@ export default function llmsTxtPlugin(
       siteConfig,
       routes,
       plugins,
+      localizationDir,
     }): Promise<void> {
       const log = createPluginLogger(config);
 
       log.debug(`outDir: ${outDir}`);
       log.debug(`siteDir: ${siteDir}`);
       log.debug(`generatedFilesDir: ${generatedFilesDir}`);
+
+      const markdownFiles = [...importers.keys()].filter((file) =>
+        /\.mdx?$/i.test(file)
+      );
+      const tagged = await loadTaggedFiles(markdownFiles, visibilitySettings);
+      await saveTaggedSources(
+        {
+          byId: new Map(tagged.map((item) => [item.file.id, item.path])),
+          affected: withImporters(
+            tagged.map((item) => item.path),
+            importers
+          ),
+        },
+        generatedFilesDir,
+        siteDir
+      );
+      if (tagged.length > 0) {
+        await auditBuiltVisibility({
+          outDir,
+          siteDir,
+          tagged,
+          files: markdownFiles,
+        });
+      }
 
       if (config.runOnPostBuild === false) {
         log.info('Skipping postBuild processing (runOnPostBuild=false)');
@@ -291,9 +356,14 @@ export default function llmsTxtPlugin(
         );
 
         // Create cached routes with enhanced metadata before processing
-        const enhancedCachedRoutes = cacheManager.createCachedRouteInfo(
-          enhancedRoutes,
-          unlistedRoutePaths
+        const enhancedCachedRoutes = addTranslatedSources(
+          cacheManager.createCachedRouteInfo(
+            enhancedRoutes,
+            unlistedRoutePaths
+          ),
+          plugins,
+          siteDir,
+          localizationDir
         );
         log.debug(
           `Created cached routes with enhanced metadata: ${enhancedCachedRoutes.length} routes`

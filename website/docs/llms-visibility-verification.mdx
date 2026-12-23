@@ -1,0 +1,71 @@
+---
+title: LLM visibility verification
+description: Public verification page for audience-specific documentation.
+sidebar_position: 7
+---
+
+# LLM visibility verification
+
+This paragraph is shared by human readers and LLM consumers.
+
+## Shared heading <llms-only>AI suffix</llms-only>
+
+The heading above has different human and LLM text.
+
+<llms-ignore>
+
+## Human-only heading
+
+HUMAN_ONLY_BLOCK is useful in the rendered guide but must not enter generated Markdown.
+
+</llms-ignore>
+
+<llms-only>
+
+## LLM-only heading
+
+LLM_ONLY_BLOCK is available only in generated Markdown. See the [introduction](./intro.md).
+
+| Key | Meaning |
+| --- | --- |
+| `mode` | `strict` |
+
+<llms-ignore>
+
+NESTED_IGNORE_INSIDE_ONLY must be removed.
+
+</llms-ignore>
+
+<llms-only>
+
+NESTED_ONLY_INSIDE_ONLY must remain once.
+
+</llms-only>
+
+</llms-only>
+
+Inline visibility works: humans see <llms-ignore>HUMAN_INLINE</llms-ignore><llms-only>LLM_INLINE</llms-only> here.
+
+<llms-ignore>
+
+HUMAN_OUTER remains visible.
+
+<llms-only>
+
+ONLY_INSIDE_IGNORE must be removed from generated Markdown.
+
+</llms-only>
+
+</llms-ignore>
+
+<llms-ignore>
+
+NESTED_IGNORE_OUTER remains visible on the human page.
+
+<llms-ignore>
+
+NESTED_IGNORE_INNER also remains visible on the human page.
+
+</llms-ignore>
+
+</llms-ignore>

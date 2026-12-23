@@ -64,12 +64,14 @@ export class CacheManager {
   /** Check if cached route is still valid using focused validation */
   async isCachedRouteValid(
     cachedRoute: CachedRouteInfo,
-    currentConfig: PluginOptions
+    currentConfig: PluginOptions,
+    routeTableHash = ''
   ): Promise<boolean> {
     return isCachedRouteValid(
       cachedRoute,
       currentConfig,
-      this.pathManager.directories
+      this.pathManager.directories,
+      routeTableHash
     );
   }
 
@@ -84,7 +86,10 @@ export class CacheManager {
     currentConfig: PluginOptions
   ): boolean {
     const currentConfigHash = calcConfigHash(currentConfig);
-    return cache.configHash === currentConfigHash;
+    return (
+      cache.pluginVersion === packageJson.version &&
+      cache.configHash === currentConfigHash
+    );
   }
 
   /** Calculate configuration hash */
@@ -117,6 +122,9 @@ export class CacheManager {
           this.siteConfig?.trailingSlash,
           this.siteConfig?.baseUrl ?? '/'
         ),
+        ...(route.metadata?.sourceFilePath
+          ? { sourceFilePath: route.metadata.sourceFilePath }
+          : {}),
       };
 
       const pluginInfo = pluginName ? { plugin: pluginName } : ({} as const);
@@ -165,6 +173,8 @@ export class CacheManager {
       hash,
       title: doc.title,
       description: doc.description,
+      processingBackend: doc.processingBackend ?? 'html',
+      sourceFallbackReasons: doc.sourceFallbackReasons,
     };
 
     if (enableFiles && doc.markdownFile) {
@@ -192,6 +202,10 @@ export class CacheManager {
       htmlPath: cachedRoute.htmlPath,
       title: cachedRoute.title,
       description: cachedRoute.description ?? '',
+      processingBackend: cachedRoute.processingBackend,
+      ...(cachedRoute.sourceFallbackReasons
+        ? { sourceFallbackReasons: cachedRoute.sourceFallbackReasons }
+        : {}),
     };
 
     const markdownInfo = cachedRoute.markdownFile

@@ -33,6 +33,25 @@ export type {
   Logger,
 } from '../types/public';
 
+// Types for `markdown.contentSource: 'source'`
+export type {
+  ComponentHandler,
+  ComponentHandlerResult,
+  ComponentRule,
+  ContentSource,
+  MdastNode,
+  MdastRoot,
+  MdxJsxElement,
+  OnSourceFallback,
+  RenderPage,
+  RenderPageResult,
+  SourceContext,
+  SourceOptions,
+  SourceParseOptions,
+  TransformOutput,
+  UnknownComponentsPolicy,
+} from '../types/source';
+
 // === USER ERROR HANDLING ===
 
 // Export error utilities

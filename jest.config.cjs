@@ -35,6 +35,15 @@ const tsTransform = {
   '^.+\\.tsx?$': ['ts-jest', { tsconfig: '<rootDir>/tsconfig.test.json' }],
 };
 
+const tsPipelineTransform = {
+  '^.+\\.[jt]sx?$': ['ts-jest', { tsconfig: '<rootDir>/tsconfig.test.json' }],
+};
+
+const pluginPipelineTests = [
+  '<rootDir>/packages/docusaurus-plugin-llms-txt/src/__tests__/visibility-*.test.ts',
+  '<rootDir>/packages/docusaurus-plugin-llms-txt/src/__tests__/source-*.test.ts',
+];
+
 const common = {
   rootDir: __dirname,
   transform: tsTransform,
@@ -66,6 +75,19 @@ module.exports = {
       testMatch: [
         '<rootDir>/packages/docusaurus-plugin-llms-txt/**/__tests__/**/*.test.ts',
       ],
+      testPathIgnorePatterns: [
+        ...common.testPathIgnorePatterns,
+        '/visibility-[^/]+\\.test\\.ts$',
+        '/source-[^/]+\\.test\\.ts$',
+      ],
+    },
+    {
+      ...common,
+      displayName: 'plugin-pipeline',
+      testEnvironment: 'node',
+      testMatch: pluginPipelineTests,
+      transform: tsPipelineTransform,
+      transformIgnorePatterns: [],
     },
     {
       // The theme is React code, so it needs a DOM. This project is what makes

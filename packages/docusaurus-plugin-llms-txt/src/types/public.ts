@@ -13,6 +13,7 @@ import {
   PLUGIN_NAME,
 } from '../constants';
 
+import type { ContentSource, OnSourceFallback, SourceOptions } from './source';
 import type { ReportingSeverity } from '@docusaurus/types';
 import type { Options as RemarkGfmOptions } from 'remark-gfm';
 import type { Options as RemarkStringifyOptions } from 'remark-stringify';
@@ -62,6 +63,8 @@ export interface RouteRule {
   readonly route: string;
   /** Override content selectors for this path */
   readonly contentSelectors?: readonly string[];
+  /** Override `markdown.contentSource` for this path */
+  readonly contentSource?: ContentSource;
 }
 
 /**
@@ -98,6 +101,24 @@ export interface MarkdownOptions {
   readonly enableFiles?: boolean;
   /** Whether to use relative paths in links (default: true) */
   readonly relativePaths?: boolean;
+  /**
+   * What Markdown is generated from (default: 'html')
+   * - `'html'`: the built HTML page
+   * - `'source'`: the page's `.md`/`.mdx` file. Pages that cannot be
+   *   generated from source use the built HTML instead.
+   */
+  readonly contentSource?: ContentSource;
+  /** Options for `contentSource: 'source'`, ignored for HTML routes */
+  readonly source?: SourceOptions;
+  /**
+   * How to report pages with `contentSource: 'source'` that fell back to
+   * HTML (default: 'log')
+   */
+  readonly onSourceFallback?: OnSourceFallback;
+  /**
+   * Apply `<llms-only>` and `<llms-ignore>` in Markdown files (default: true)
+   */
+  readonly visibilityTags?: boolean;
 
   // What routes get .md files generated
   /** Include docs in markdown generation (default: true) */
@@ -360,6 +381,30 @@ export const pluginOptionsSchema = Joi.object<PluginOptions>({
   markdown: Joi.object({
     enableFiles: Joi.boolean().default(true),
     relativePaths: Joi.boolean().default(true),
+    contentSource: Joi.string().valid('html', 'source').default('html'),
+    source: Joi.object({
+      components: Joi.object().pattern(
+        Joi.string(),
+        Joi.alternatives().try(
+          Joi.function(),
+          Joi.string().valid('unwrap', 'remove')
+        )
+      ),
+      unknownComponents: Joi.string().valid('fallback', 'unwrap', 'remove'),
+      renderPage: Joi.function(),
+      remarkPlugins: Joi.array().items(Joi.any()),
+      transformOutput: Joi.function(),
+      titleHeading: Joi.boolean(),
+      description: Joi.string().valid('omit', 'paragraph', 'blockquote'),
+      links: Joi.string().valid('resolve', 'preserve'),
+      aliases: Joi.object().pattern(Joi.string(), Joi.string()),
+      admonitionKeywords: Joi.array().items(Joi.string()),
+      cacheKey: Joi.string().allow(''),
+    }).default({}),
+    onSourceFallback: Joi.string()
+      .valid('ignore', 'log', 'warn', 'throw')
+      .default('log'),
+    visibilityTags: Joi.boolean().default(true),
     includeDocs: Joi.boolean().default(true),
     includeVersionedDocs: Joi.boolean().default(true),
     includeBlog: Joi.boolean().default(false),
@@ -378,6 +423,7 @@ export const pluginOptionsSchema = Joi.object<PluginOptions>({
         Joi.object({
           route: Joi.string().required(),
           contentSelectors: Joi.array().items(Joi.string()),
+          contentSource: Joi.string().valid('html', 'source'),
         })
       )
       .default([]),

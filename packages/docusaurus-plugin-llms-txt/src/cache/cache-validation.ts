@@ -10,7 +10,7 @@ import path from 'path';
 import { md5Hash } from '@docusaurus/utils';
 import fs from 'fs-extra';
 
-import { getMarkdownConfig } from '../config';
+import { getLlmsTxtConfig, getMarkdownConfig } from '../config';
 
 import type {
   CachedRouteInfo,
@@ -58,16 +58,19 @@ export async function htmlFileExists(
  */
 export async function contentHashMatches(
   cachedRoute: CachedRouteInfo,
-  directories: DirectoryConfig
+  directories: DirectoryConfig,
+  routeTableHash = ''
 ): Promise<ValidationResult> {
   if (!cachedRoute.htmlPath || !cachedRoute.hash) {
-    return { isValid: false, reason: 'Missing htmlPath or hash' };
+    return { isValid: false, reason: 'Missing input path or hash' };
   }
 
   try {
-    const fullHtmlPath = path.join(directories.docsDir, cachedRoute.htmlPath);
-    const content = await fs.readFile(fullHtmlPath, 'utf8');
-    const currentHash = md5Hash(content);
+    const currentHash = await hashRouteInputs(
+      cachedRoute,
+      directories,
+      routeTableHash
+    );
 
     if (currentHash !== cachedRoute.hash) {
       return {
@@ -96,8 +99,11 @@ export async function markdownFileStateMatches(
   const generateConfig = getMarkdownConfig(currentConfig);
 
   if (!generateConfig.enableFiles) {
-    // If markdown files are disabled, we don't care about their state
-    return { isValid: true };
+    // The cache holds no content, which llms-full.txt needs when there are no
+    // files to read it from.
+    return getLlmsTxtConfig(currentConfig).enableLlmsFullTxt
+      ? { isValid: false, reason: 'llms-full.txt needs in-memory content' }
+      : { isValid: true };
   }
 
   // If markdown files are enabled, check consistency
@@ -129,14 +135,15 @@ export async function markdownFileStateMatches(
 export async function isCachedRouteValid(
   cachedRoute: CachedRouteInfo,
   currentConfig: PluginOptions,
-  directories: DirectoryConfig
+  directories: DirectoryConfig,
+  routeTableHash = ''
 ): Promise<boolean> {
   const checks = [
     (): Promise<ValidationResult> =>
       Promise.resolve(hasRequiredFields(cachedRoute)),
     (): Promise<ValidationResult> => htmlFileExists(cachedRoute, directories),
     (): Promise<ValidationResult> =>
-      contentHashMatches(cachedRoute, directories),
+      contentHashMatches(cachedRoute, directories, routeTableHash),
     (): Promise<ValidationResult> =>
       markdownFileStateMatches(cachedRoute, currentConfig, directories),
   ];
@@ -157,11 +164,47 @@ export async function isCachedRouteValid(
 }
 
 /**
- * Generate MD5 hash of file content
+ * Hash everything a route's Markdown is generated from: the built HTML, or
+ * the page source with the partials and assets it uses. Links between pages
+ * come from the route table, so source pages depend on that as well.
  */
-export async function hashFile(filePath: string): Promise<string> {
-  const content = await fs.readFile(filePath, 'utf8');
-  return md5Hash(content);
+export async function hashRouteInputs(
+  route: CachedRouteInfo,
+  directories: Pick<DirectoryConfig, 'siteDir' | 'docsDir'>,
+  routeTableHash: string
+): Promise<string> {
+  const htmlPath = path.join(directories.docsDir, route.htmlPath ?? '');
+  const { sourceDependencies = [] } = route;
+  const isHtml = route.processingBackend !== 'source';
+  // HTML pages with `<llms-only>` content take that from source files.
+  if (isHtml && sourceDependencies.length === 0) {
+    return md5Hash(await fs.readFile(htmlPath, 'utf8'));
+  }
+  // A page rendered by `renderPage` alone has no Markdown source.
+  const pageFile =
+    !isHtml && /\.mdx?$/i.test(route.sourceFilePath ?? '')
+      ? path.resolve(directories.siteDir, route.sourceFilePath ?? '')
+      : htmlPath;
+  const files = [
+    pageFile,
+    ...sourceDependencies.map((file) =>
+      path.resolve(directories.siteDir, file)
+    ),
+  ];
+  const hashes = await Promise.all(
+    files.map(async (file) => md5Hash(await fs.readFile(file, 'latin1')))
+  );
+  return md5Hash([routeTableHash, ...hashes].join('\n'));
+}
+
+/** Hash of every route and the source file it comes from. */
+export function hashRouteTable(routes: readonly CachedRouteInfo[]): string {
+  return md5Hash(
+    routes
+      .map((route) => `${route.path} ${route.sourceFilePath ?? ''}`)
+      .sort()
+      .join('\n')
+  );
 }
 
 /**
@@ -192,7 +235,51 @@ export function calcConfigHash(options: Partial<PluginOptions>): string {
     Object.entries(hashableOptions).filter(([, value]) => value !== undefined)
   );
 
-  const sortedKeys = Object.keys(stableOptions).sort();
-  const stable = JSON.stringify(stableOptions, sortedKeys);
+  const stable = stableStringify(stableOptions);
   return md5Hash(stable);
+}
+
+function stableStringify(
+  value: unknown,
+  ancestors: Set<object> = new Set()
+): string {
+  if (typeof value === 'function') {
+    return JSON.stringify(Function.prototype.toString.call(value));
+  }
+  if (typeof value === 'bigint') {
+    return `{"$bigint":${JSON.stringify(String(value))}}`;
+  }
+  if (typeof value === 'symbol') {
+    return `{"$symbol":${JSON.stringify(String(value.description ?? ''))}}`;
+  }
+  if (value === undefined) {
+    return 'null';
+  }
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value) ?? 'null';
+  }
+  if (ancestors.has(value)) {
+    return '{"$circular":true}';
+  }
+
+  ancestors.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return `[${value
+        .map((item) => stableStringify(item, ancestors))
+        .join(',')}]`;
+    }
+
+    const record = value as Record<string, unknown>;
+    return `{${Object.keys(record)
+      .sort()
+      .filter((key) => record[key] !== undefined)
+      .map(
+        (key) =>
+          `${JSON.stringify(key)}:${stableStringify(record[key], ancestors)}`
+      )
+      .join(',')}}`;
+  } finally {
+    ancestors.delete(value);
+  }
 }
