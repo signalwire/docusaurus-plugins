@@ -17,6 +17,14 @@ interface EsNode {
 /** Names an expression may refer to, evaluated on first use. */
 export type Bindings = Map<string, () => unknown>;
 
+/** Binding for `require('./data.json')`. No identifier can be spelled like it. */
+export const JSON_READER = "require('*.json')";
+
+/** Reads an imported JSON file. Throws {@link NotStaticError} if it cannot. */
+export type JsonReader = (source: string) => unknown;
+
+export const isJsonFile = (source: string): boolean => /\.json$/i.test(source);
+
 /** Thrown for any expression whose value is not known without running it. */
 export class NotStaticError extends Error {}
 
@@ -149,9 +157,26 @@ function evaluateLogical(node: EsNode, bindings: Bindings): unknown {
   return left ?? evaluate(node.right, bindings);
 }
 
+/** The one call with a known value: `require('./data.json')`. */
+function evaluateCall(node: EsNode, bindings: Bindings): unknown {
+  const source: unknown = node.arguments[0]?.value;
+  const readJson = bindings.get(JSON_READER)?.() as JsonReader | undefined;
+  if (
+    !readJson ||
+    node.callee.name !== 'require' ||
+    node.arguments.length !== 1 ||
+    typeof source !== 'string' ||
+    !isJsonFile(source)
+  ) {
+    throw new NotStaticError(node.type);
+  }
+  return readJson(source);
+}
+
 /**
  * Evaluate a static expression by walking its estree. Nothing is executed:
- * calls, functions, `new`, assignments and JSX throw {@link NotStaticError}.
+ * functions, `new`, assignments, JSX and calls other than `require` of a JSON
+ * file throw {@link NotStaticError}.
  */
 export function evaluate(node: EsNode, bindings: Bindings): unknown {
   switch (node.type) {
@@ -193,6 +218,8 @@ export function evaluate(node: EsNode, bindings: Bindings): unknown {
       return evaluateBinary(node, bindings);
     case 'LogicalExpression':
       return evaluateLogical(node, bindings);
+    case 'CallExpression':
+      return evaluateCall(node, bindings);
     case 'ConditionalExpression':
       return evaluate(
         evaluate(node.test, bindings) ? node.consequent : node.alternate,

@@ -299,6 +299,8 @@ What you get without further options:
 - `import`, `export`, MDX comments, HTML comments and heading ids (`{#id}`) are dropped.
 - Static expressions such as `{version}` with `export const version = '2.1'` are evaluated. They are
   read from the syntax tree; no page code runs.
+- JSON files are read where a page imports them (`import data from './data.json'`) or requires them
+  (`{...require('./data.json')}`), so their values reach expressions and component rules.
 - Code blocks are copied verbatim. The info string is reduced to the language.
 - HTML written as JSX (`<br />`, `<img>`, `<table>`, `<details>`, ...) becomes Markdown.
 - Admonitions become quotes: `> **Note:** ...`.
@@ -312,8 +314,8 @@ something for them.
 ### Fallback to HTML
 
 A page that needs something only the built site knows uses the built HTML instead. Typical reasons
-are a component without a rule, an expression that calls code, an unresolved partial or file link,
-and an error thrown by one of your hooks. Reasons are logged as a summary after processing:
+are a component without a rule, an expression that calls code, an unresolved partial, JSON file or
+link, and an error thrown by one of your hooks. Reasons are logged as a summary after processing:
 
 ```text
 Markdown from source: 47 from source, 1 fell back to HTML, 14 without a Markdown source. Reasons:
@@ -415,11 +417,11 @@ const source: SourceOptions = {
 
 ### Caching
 
-A page is generated again when its source file, an inlined partial, a local image or the set of
-routes changes. Any change of the plugin options, including the code of your hooks, regenerates
-every page. Data that hooks read from elsewhere is invisible to the plugin: pass a hash of it as
-`source.cacheKey`. The same goes for values captured by a closure and for modules that a hook
-imports.
+A page is generated again when its source file, an inlined partial, an imported JSON file, a local
+image or the set of routes changes. Any change of the plugin options, including the code of your
+hooks, regenerates every page. Data that hooks read from elsewhere is invisible to the plugin: pass
+a hash of it as `source.cacheKey`. The same goes for values captured by a closure and for modules
+that a hook imports.
 
 ### Advanced Configuration
 
@@ -569,7 +571,7 @@ Options under `markdown.source`, read when `contentSource` is `'source'`. See
 | `titleHeading`       | `boolean`                                                  | ❌       | `true`       | Make every document start with `# Title`.                                                                                                                                                                                                                                               |
 | `description`        | `'omit'` \| `'paragraph'` \| `'blockquote'`                | ❌       | `'omit'`     | Emit the front matter description under the title.                                                                                                                                                                                                                                      |
 | `links`              | `'resolve'` \| `'preserve'`                                | ❌       | `'resolve'`  | `'resolve'` applies `relativePaths` and `enableFiles` to internal links. `'preserve'` keeps URLs as authored, except that links to `.md`/`.mdx` files become the URL of the target page.                                                                                                |
-| `aliases`            | `Record<string, string>`                                   | ❌       | `{}`         | Import aliases for partials, as directories relative to the site directory: `{ '@snippets': '../snippets' }`. `@site` is built in. Partials are only read from the site directory and these directories.                                                                                |
+| `aliases`            | `Record<string, string>`                                   | ❌       | `{}`         | Import aliases for partials and JSON files, as directories relative to the site directory: `{ '@snippets': '../snippets' }`. `@site` is built in. Both are only read from the site directory and these directories.                                                                     |
 | `admonitionKeywords` | `string[]`                                                 | ❌       | `[]`         | Keywords added to the Docusaurus admonitions.                                                                                                                                                                                                                                           |
 | `cacheKey`           | `string`                                                   | ❌       | -            | Changes when data read by your hooks changes.                                                                                                                                                                                                                                           |
 

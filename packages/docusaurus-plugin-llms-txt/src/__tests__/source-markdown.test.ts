@@ -669,6 +669,83 @@ describe('Markdown from source', () => {
     });
   });
 
+  describe('imported JSON', () => {
+    const files = {
+      'docs/data/list.json': '{"items":["a","b"],"note":"From JSON"}',
+      'docs/_part.mdx':
+        'import data from "./data/list.json";\n\nPart: {data.note}\n',
+    };
+
+    it('reaches attributes, spreads, expressions and partials', async () => {
+      const result = await site.run(
+        [
+          'import Part from "./_part.mdx";',
+          'import data from "./data/list.json";',
+          '',
+          '<List {...require("./data/list.json")} />',
+          '',
+          '<List items={data.items} note={require("@site/docs/data/list.json").note} />',
+          '',
+          '{data.note} {data.items[1]}',
+          '',
+          '<Part />',
+        ].join('\n'),
+        {
+          files,
+          source: {
+            components: {
+              List: (node, ctx) => {
+                const { items, note } = ctx.attributes(node);
+                return `${String(note)}: ${(items as string[]).join(', ')}`;
+              },
+            },
+          },
+        }
+      );
+      expect(result).toMatchObject({
+        kind: 'source',
+        dependencies: ['docs/_part.mdx', 'docs/data/list.json'],
+      });
+      const fs = await import('fs-extra');
+      await expect(
+        fs.readFile(`${site.outDir}/docs/source.md`, 'utf8')
+      ).resolves.toBe(
+        '# Source title\n\nFrom JSON: a, b\n\nFrom JSON: a, b\n\nFrom JSON b\n\nPart: From JSON\n'
+      );
+    });
+
+    it('is only read from the site directory and the aliases', async () => {
+      const read = (file: string): Promise<readonly string[]> =>
+        reasons(
+          `<List {...require("${file}")} />`,
+          withSource({
+            components: {
+              List: (node, ctx) => JSON.stringify(ctx.attributes(node)),
+            },
+          })
+        );
+      await expect(read('../../../etc/secret.json')).resolves.toEqual([
+        'JSON file "../../../etc/secret.json" is outside the site directory and the configured aliases',
+      ]);
+      await expect(read('some-package/data.json')).resolves.toEqual([
+        'unresolved JSON file "some-package/data.json"',
+      ]);
+      await expect(read('./gone.json')).resolves.toEqual([
+        'JSON file not found: docs/gone.json',
+      ]);
+    });
+
+    it('does not make other calls static', async () => {
+      const [reason] = await reasons('{require("./code.js")}', {
+        files: { 'docs/code.js': 'module.exports = "ran";' },
+      });
+      expect(reason).toContain('expression');
+      await expect(
+        reasons('{load("./data/list.json")}', { files })
+      ).resolves.toHaveLength(1);
+    });
+  });
+
   describe('MDX syntax', () => {
     it('drops imports, exports and comments', async () => {
       await expect(

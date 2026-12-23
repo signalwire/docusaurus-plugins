@@ -25,6 +25,8 @@ import {
   bindLazily,
   evaluateExpressionNode,
   isEmptyExpression,
+  isJsonFile,
+  JSON_READER,
   NotStaticError,
   readEsm,
 } from './static-eval';
@@ -42,7 +44,7 @@ import { mayHaveTags, withTagElements } from '../../visibility/tags';
 import type { FileUrlResolver } from './links';
 import type { SourceFormat, SourceParser } from './parser';
 import type { SourceSerializer } from './serializer';
-import type { Bindings } from './static-eval';
+import type { Bindings, JsonReader } from './static-eval';
 import type {
   ComponentHandlerResult,
   Logger,
@@ -66,7 +68,7 @@ class RenderedNodes {
   }
 }
 
-type Partial = { readonly path: string } | { readonly problem: string };
+type ImportedFile = { readonly path: string } | { readonly problem: string };
 
 /** Holds the content of one `<llms-only>` while it is processed. */
 const LLMS_ONLY_NODE = 'llmsOnly';
@@ -82,7 +84,7 @@ interface Scope {
   readonly filePath: string | undefined;
   readonly content: string;
   readonly bindings: Bindings;
-  readonly partials: Map<string, Partial>;
+  readonly partials: Map<string, ImportedFile>;
   /** Raw HTML is ordinary Markdown here, not a sign of an unparsed page. */
   readonly allowHtml: boolean;
   /** Keep line breaks of expression values (inside `<pre>`). */
@@ -256,7 +258,7 @@ function assertNode(value: unknown): asserts value is MdastNode {
  */
 export class SourceDocument {
   readonly problems = new Set<string>();
-  /** Absolute paths of the partials and assets the page uses. */
+  /** Absolute paths of the partials, JSON files and assets the page uses. */
   readonly dependencies = new Set<string>();
   private readonly pageScope: Scope;
 
@@ -269,7 +271,10 @@ export class SourceDocument {
     this.pageScope = {
       filePath: page.sourcePath,
       content: page.content,
-      bindings: new Map([['frontMatter', (): unknown => page.frontMatter]]),
+      bindings: new Map<string, () => unknown>([
+        ['frontMatter', (): unknown => page.frontMatter],
+        [JSON_READER, (): JsonReader => this.jsonReader(page.sourcePath)],
+      ]),
       partials: new Map(),
       allowHtml: false,
       preformatted: false,
@@ -427,7 +432,11 @@ export class SourceDocument {
           if (/\.mdx?$/i.test(source)) {
             scope.partials.set(
               local,
-              this.resolvePartial(source, scope.filePath)
+              this.resolveImport('partial', source, scope.filePath)
+            );
+          } else if (isJsonFile(source)) {
+            scope.bindings.set(local, () =>
+              this.jsonReader(scope.filePath)(source)
             );
           }
         }
@@ -435,10 +444,37 @@ export class SourceDocument {
     }
   }
 
-  private resolvePartial(
+  /** Read the JSON files that one file imports or requires. */
+  private jsonReader(importer: string | undefined): JsonReader {
+    return (source) => {
+      const fail = (problem: string): never => {
+        this.unsupported(problem);
+        throw new NotStaticError(problem);
+      };
+      const file = this.resolveImport('JSON file', source, importer);
+      if ('problem' in file) {
+        return fail(file.problem);
+      }
+      this.dependencies.add(file.path);
+      try {
+        // Rules read attributes synchronously.
+        return fs.readJsonSync(file.path);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          throw error;
+        }
+        return fail(
+          `JSON file not found: ${path.relative(this.page.siteDir, file.path)}`
+        );
+      }
+    };
+  }
+
+  private resolveImport(
+    kind: 'partial' | 'JSON file',
     source: string,
     importer: string | undefined
-  ): Partial {
+  ): ImportedFile {
     const { siteDir } = this.page;
     const aliases = Object.entries({
       '@site': '.',
@@ -462,7 +498,7 @@ export class SourceDocument {
         );
     }
     if (!resolved) {
-      return { problem: `unresolved partial "${source}"` };
+      return { problem: `unresolved ${kind} "${source}"` };
     }
     const file = resolved;
     const allowed = aliases.some(({ dir }) => {
@@ -472,13 +508,13 @@ export class SourceDocument {
     return allowed
       ? { path: file }
       : {
-          problem: `partial "${source}" is outside the site directory and the configured aliases`,
+          problem: `${kind} "${source}" is outside the site directory and the configured aliases`,
         };
   }
 
   private async includePartial(
     node: MdastNode,
-    partial: Partial,
+    partial: ImportedFile,
     scope: Scope
   ): Promise<MdastNode[]> {
     if ('problem' in partial) {
@@ -517,6 +553,7 @@ export class SourceDocument {
       bindings: new Map<string, () => unknown>([
         ['frontMatter', (): unknown => frontMatter],
         ['props', (): unknown => props],
+        [JSON_READER, (): JsonReader => this.jsonReader(filePath)],
       ]),
       partials: new Map(),
       allowHtml: false,
