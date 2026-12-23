@@ -11,6 +11,7 @@ import { DEFAULT_PARSE_FRONT_MATTER } from '@docusaurus/utils';
 import fs from 'fs-extra';
 
 import { convertAdmonition, convertHtmlElement } from './html-elements';
+import { expressionText, isKept, keep, writtenAttributes } from './jsx';
 import { getSourceFormat, preprocessSource } from './parser';
 import {
   isPhrasing,
@@ -129,7 +130,10 @@ function dedent(content: string): string {
 }
 
 function containsMdx(node: MdastNode): boolean {
-  return node.type.startsWith('mdx') || (node.children ?? []).some(containsMdx);
+  return (
+    !isKept(node) &&
+    (node.type.startsWith('mdx') || (node.children ?? []).some(containsMdx))
+  );
 }
 
 /**
@@ -140,7 +144,8 @@ function markFlowElements(node: MdastNode): MdastNode {
   if (!node.children) {
     return node;
   }
-  const isFlow = node.type === 'paragraph' && isOnlyMdx(node);
+  const isFlow =
+    node.type === 'paragraph' && !node.data?.isPartOfLine && isOnlyMdx(node);
   return {
     ...node,
     children: node.children.map((child) => {
@@ -315,7 +320,9 @@ export class SourceDocument {
         tags.push({
           type: LLMS_ONLY_NODE,
           inline,
-          children: inline ? [{ type: 'paragraph', children }] : children,
+          children: inline
+            ? [{ type: 'paragraph', children, data: { isPartOfLine: true } }]
+            : children,
         });
       } else if (!isLlmsIgnore(node)) {
         node.children?.forEach(collect);
@@ -518,16 +525,16 @@ export class SourceDocument {
     scope: Scope
   ): Promise<MdastNode[]> {
     if ('problem' in partial) {
-      this.unsupported(partial.problem);
-      return [];
+      return this.unresolvedPartial(node, partial.problem, scope);
     }
     const { markdownConfig, admonitionKeywords } = this.options;
     const filePath = partial.path;
     if (!(await fs.pathExists(filePath))) {
-      this.unsupported(
-        `partial not found: ${path.relative(this.page.siteDir, filePath)}`
+      return this.unresolvedPartial(
+        node,
+        `partial not found: ${path.relative(this.page.siteDir, filePath)}`,
+        scope
       );
-      return [];
     }
     this.dependencies.add(filePath);
     const { frontMatter, content: body } = await originalParseFrontMatter(
@@ -569,6 +576,17 @@ export class SourceDocument {
     );
     this.readImports(tree, inner);
     return toFlow(await this.processAll(tree.children, inner));
+  }
+
+  private unresolvedPartial(
+    node: MdastNode,
+    problem: string,
+    scope: Scope
+  ): Promise<MdastNode[]> {
+    this.unsupported(problem);
+    return this.keepsUnknown
+      ? this.keepElement(node, scope)
+      : Promise.resolve([]);
   }
 
   private contextFor(scope: Scope): SourceContext {
@@ -698,6 +716,9 @@ export class SourceDocument {
     node: MdastNode,
     scope: Scope
   ): Promise<MdastNode[]> {
+    if (isKept(node)) {
+      return [node];
+    }
     switch (node.type) {
       case 'root':
         return this.processAll(node.children ?? [], scope);
@@ -803,7 +824,7 @@ export class SourceDocument {
     );
     if ('problem' in resolved) {
       this.unsupported(resolved.problem);
-      return node;
+      return this.keepsUnknown ? keep(node) : node;
     }
     if ('inlinedImage' in resolved) {
       this.dependencies.add(resolved.inlinedImage);
@@ -871,7 +892,16 @@ export class SourceDocument {
         throw error;
       }
       this.unsupported(`expression {${describeExpression(node)}}`);
-      return [];
+      // As `html` it is written out unescaped, also as part of code.
+      return this.keepsUnknown
+        ? [
+            keep({
+              type: 'html',
+              value: expressionText(node, scope.content),
+              data: { inline: node.type === 'mdxTextExpression' },
+            }),
+          ]
+        : [];
     }
   }
 
@@ -986,10 +1016,44 @@ export class SourceDocument {
       return converted;
     }
 
-    this.unsupported(`component <${name}>`);
+    return this.unknownElement(node, inner);
+  }
+
+  /** Whether JSX that nothing handles stays in the Markdown. */
+  private get keepsUnknown(): boolean {
+    return (this.options.source.unknownComponents ?? 'keep') === 'keep';
+  }
+
+  private unknownElement(node: MdastNode, scope: Scope): Promise<MdastNode[]> {
+    this.unsupported(`component <${String(node.name)}>`);
+    if (this.keepsUnknown) {
+      return this.keepElement(node, scope);
+    }
     return this.options.source.unknownComponents === 'remove'
-      ? []
-      : this.childrenOf(node, inner);
+      ? Promise.resolve([])
+      : this.childrenOf(node, scope);
+  }
+
+  /** Keep the tag as the author wrote it, with its content processed. */
+  private async keepElement(
+    node: MdastNode,
+    scope: Scope
+  ): Promise<MdastNode[]> {
+    const children = await this.processAll(node.children ?? [], scope);
+    const inline =
+      node.type === 'mdxJsxTextElement' ||
+      // Written on one line: `<Badge>new</Badge>`.
+      (children.length > 0 && children.every(isPhrasing));
+    return [
+      keep({
+        ...node,
+        type: inline ? 'mdxJsxTextElement' : 'mdxJsxFlowElement',
+        attributes: writtenAttributes(node),
+        children: inline
+          ? tidyPhrasing(toPhrasing(children), { trim: false })
+          : toFlow(children),
+      }),
+    ];
   }
 
   private async acceptHandlerResult(
@@ -1013,7 +1077,7 @@ export class SourceDocument {
     for (const item of nodes) {
       if (item === node) {
         // Returned untouched: the same as "not handled".
-        this.unsupported(`component <${String(node.name)}>`);
+        processed.push(...(await this.unknownElement(node, scope)));
       } else if (containsMdx(item) || item.type === 'root') {
         processed.push(...(await this.processNode(item, scope)));
       } else {

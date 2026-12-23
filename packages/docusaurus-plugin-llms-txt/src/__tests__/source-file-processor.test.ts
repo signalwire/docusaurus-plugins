@@ -120,7 +120,11 @@ describe('source-file processor', () => {
     });
 
     it('falls back for a link to an unknown source file', async () => {
-      await expect(site.run('[x](./missing.mdx)')).resolves.toEqual({
+      await expect(
+        site.run('[x](./missing.mdx)', {
+          source: { unknownComponents: 'fallback' },
+        })
+      ).resolves.toEqual({
         kind: 'fallback',
         reasons: ['unresolved file link "./missing.mdx"'],
       });
@@ -171,7 +175,9 @@ describe('source-file processor', () => {
     it('falls back for a local image that has no built copy', async () => {
       await site.write('docs/logo.png', 'x'.repeat(20_000));
       await expect(
-        site.run('![A](./logo.png) ![B](./nope.png)')
+        site.run('![A](./logo.png) ![B](./nope.png)', {
+          source: { unknownComponents: 'fallback' },
+        })
       ).resolves.toEqual({
         kind: 'fallback',
         reasons: [

@@ -29,8 +29,8 @@ second copy of the Docusaurus application. The directly imported build helpers `
 By default, this plugin processes the **final HTML output** after Docusaurus builds your site. This
 captures rendered components, resolved data, and content that only exists after build time. With
 [`contentSource: 'source'`](#markdown-from-source) it uses the original Markdown/MDX files instead
-and falls back to the final HTML for pages that need Docusaurus rendering. Either way it runs after
-the build, when Docusaurus exposes the final routes.
+and can use the final HTML of pages that need Docusaurus rendering. Either way it runs after the
+build, when Docusaurus exposes the final routes.
 
 ## Features
 
@@ -311,19 +311,55 @@ Docs, versioned docs, blog posts and Markdown pages have a source file. Generate
 pages, blog lists and React pages do not: they use HTML, unless [`renderPage`](#whole-pages) returns
 something for them.
 
+### Components without a rule
+
+A component you have no [rule](#components) for stays in the Markdown as written: its tag and props,
+with the content inside processed like the rest of the page. So does everything else the plugin
+cannot work out from the files, such as an expression that calls code, or a link, partial or JSON
+file that does not exist.
+
+```mdx
+<Card title='Start here' icon={<Rocket />}>
+  Read the [guide](./guide.mdx) for version {version}.
+</Card>
+
+<PricingTable />
+```
+
+becomes
+
+```mdx
+<Card title='Start here' icon={<Rocket />}>
+  Read the [guide](/docs/guide.md) for version 2.1.
+</Card>
+
+<PricingTable />
+```
+
+A component such as `<PricingTable />`, whose content is in its code, says nothing to a reader of
+the Markdown. Give it a rule, or set `source.unknownComponents`:
+
+| Value              | A component without a rule                                                     |
+| ------------------ | ------------------------------------------------------------------------------ |
+| `'keep'` (default) | Stays as written.                                                              |
+| `'fallback'`       | The whole page uses its built HTML, see [Fallback to HTML](#fallback-to-html). |
+| `'unwrap'`         | Only its content stays.                                                        |
+| `'remove'`         | Is dropped with its content.                                                   |
+
 ### Fallback to HTML
 
-A page that needs something only the built site knows uses the built HTML instead. Typical reasons
-are a component without a rule, an expression that calls code, an unresolved partial, JSON file or
-link, and an error thrown by one of your hooks. Reasons are logged as a summary after processing:
+A page uses its built HTML instead when its file has a syntax error or one of your hooks throws.
+With `unknownComponents: 'fallback'` it also does for a component without a rule, an expression that
+calls code, and an unresolved partial, JSON file or link. Reasons are logged as a summary after
+processing:
 
 ```text
 Markdown from source: 47 from source, 1 fell back to HTML, 14 without a Markdown source. Reasons:
 - component <PricingTable>: 1 (/docs/pricing)
 ```
 
-Use `onSourceFallback: 'throw'` to fail a build that has fallbacks, or
-`source.unknownComponents: 'unwrap'` to never fall back for such content.
+Use `onSourceFallback: 'throw'` to fail a build that has fallbacks. Together with
+`unknownComponents: 'fallback'` it makes sure that every component has a rule.
 
 A hook that throws, or returns something else than documented, only affects its own page. A hook
 that never settles blocks the build: a warning names the page every 30 seconds.
@@ -561,19 +597,19 @@ Generate individual .md files for each page.
 Options under `markdown.source`, read when `contentSource` is `'source'`. See
 [Markdown from source](#markdown-from-source).
 
-| Property             | Type                                                       | Required | Default      | Description                                                                                                                                                                                                                                                                             |
-| -------------------- | ---------------------------------------------------------- | -------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `components`         | `Record<string, ComponentHandler \| 'unwrap' \| 'remove'>` | ❌       | `{}`         | How to render JSX elements, by tag name (`Card`, `Tabs.Item`, `img`).                                                                                                                                                                                                                   |
-| `unknownComponents`  | `'fallback'` \| `'unwrap'` \| `'remove'`                   | ❌       | `'fallback'` | What to do with components without a rule: use HTML for the whole page, keep their children, or drop them. With `'unwrap'` and `'remove'`, expressions and partials that cannot be resolved are dropped and unresolved links stay as authored. Syntax and hook errors always fall back. |
-| `renderPage`         | `(ctx: SourceContext) => string \| MdastRoot \| undefined` | ❌       | -            | Take over a whole page. May be async.                                                                                                                                                                                                                                                   |
-| `remarkPlugins`      | `PluginInput[]`                                            | ❌       | `[]`         | Run on the source tree, before components are handled.                                                                                                                                                                                                                                  |
-| `transformOutput`    | `(markdown: string, ctx: SourceContext) => string`         | ❌       | -            | Last step per document. May be async.                                                                                                                                                                                                                                                   |
-| `titleHeading`       | `boolean`                                                  | ❌       | `true`       | Make every document start with `# Title`.                                                                                                                                                                                                                                               |
-| `description`        | `'omit'` \| `'paragraph'` \| `'blockquote'`                | ❌       | `'omit'`     | Emit the front matter description under the title.                                                                                                                                                                                                                                      |
-| `links`              | `'resolve'` \| `'preserve'`                                | ❌       | `'resolve'`  | `'resolve'` applies `relativePaths` and `enableFiles` to internal links. `'preserve'` keeps URLs as authored, except that links to `.md`/`.mdx` files become the URL of the target page.                                                                                                |
-| `aliases`            | `Record<string, string>`                                   | ❌       | `{}`         | Import aliases for partials and JSON files, as directories relative to the site directory: `{ '@snippets': '../snippets' }`. `@site` is built in. Both are only read from the site directory and these directories.                                                                     |
-| `admonitionKeywords` | `string[]`                                                 | ❌       | `[]`         | Keywords added to the Docusaurus admonitions.                                                                                                                                                                                                                                           |
-| `cacheKey`           | `string`                                                   | ❌       | -            | Changes when data read by your hooks changes.                                                                                                                                                                                                                                           |
+| Property             | Type                                                       | Required | Default     | Description                                                                                                                                                                                                                                                                                            |
+| -------------------- | ---------------------------------------------------------- | -------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `components`         | `Record<string, ComponentHandler \| 'unwrap' \| 'remove'>` | ❌       | `{}`        | How to render JSX elements, by tag name (`Card`, `Tabs.Item`, `img`).                                                                                                                                                                                                                                  |
+| `unknownComponents`  | `'keep'` \| `'fallback'` \| `'unwrap'` \| `'remove'`       | ❌       | `'keep'`    | What to do with [components without a rule](#components-without-a-rule): leave them as written, use HTML for the whole page, keep their children, or drop them. With `'unwrap'` and `'remove'`, expressions and partials that cannot be resolved are dropped. Syntax and hook errors always fall back. |
+| `renderPage`         | `(ctx: SourceContext) => string \| MdastRoot \| undefined` | ❌       | -           | Take over a whole page. May be async.                                                                                                                                                                                                                                                                  |
+| `remarkPlugins`      | `PluginInput[]`                                            | ❌       | `[]`        | Run on the source tree, before components are handled.                                                                                                                                                                                                                                                 |
+| `transformOutput`    | `(markdown: string, ctx: SourceContext) => string`         | ❌       | -           | Last step per document. May be async.                                                                                                                                                                                                                                                                  |
+| `titleHeading`       | `boolean`                                                  | ❌       | `true`      | Make every document start with `# Title`.                                                                                                                                                                                                                                                              |
+| `description`        | `'omit'` \| `'paragraph'` \| `'blockquote'`                | ❌       | `'omit'`    | Emit the front matter description under the title.                                                                                                                                                                                                                                                     |
+| `links`              | `'resolve'` \| `'preserve'`                                | ❌       | `'resolve'` | `'resolve'` applies `relativePaths` and `enableFiles` to internal links. `'preserve'` keeps URLs as authored, except that links to `.md`/`.mdx` files become the URL of the target page.                                                                                                               |
+| `aliases`            | `Record<string, string>`                                   | ❌       | `{}`        | Import aliases for partials and JSON files, as directories relative to the site directory: `{ '@snippets': '../snippets' }`. `@site` is built in. Both are only read from the site directory and these directories.                                                                                    |
+| `admonitionKeywords` | `string[]`                                                 | ❌       | `[]`        | Keywords added to the Docusaurus admonitions.                                                                                                                                                                                                                                                          |
+| `cacheKey`           | `string`                                                   | ❌       | -           | Changes when data read by your hooks changes.                                                                                                                                                                                                                                                          |
 
 #### SourceContext
 

@@ -15,6 +15,7 @@ import { handlePreElement } from './code-block-handler';
 import rehypeLinks from './rehype-links';
 import rehypeTables from './rehype-tables';
 import { FILL_TAG } from '../../visibility/html-markers';
+import { remarkKeptJsx } from '../source/jsx';
 import { toCellContent } from '../source/phrasing';
 
 import type {
@@ -193,6 +194,7 @@ export class PluginRegistry {
     options: MarkdownConversionOptions
   ): void {
     const stringifyOptions = options.remarkStringify ?? {};
+    processor.use(remarkKeptJsx as never);
     processor.use(remarkStringify, stringifyOptions);
   }
 

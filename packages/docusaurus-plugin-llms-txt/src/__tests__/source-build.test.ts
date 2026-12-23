@@ -171,7 +171,7 @@ describe('source processing of a whole site', () => {
       )
     ).toEqual({
       '/docs/intro': 'source',
-      '/docs/other': 'html',
+      '/docs/other': 'source',
       '/docs/1.0/intro': 'source',
       '/docs/tags': 'html',
       '/blog/post': 'source',
@@ -182,10 +182,12 @@ describe('source processing of a whole site', () => {
     await expect(output('/docs/intro')).resolves.toBe(
       '# intro\n\nFrom source. [Other](/docs/other.md)\n\nPartial one.\n'
     );
+    await expect(output('/docs/other')).resolves.toBe(
+      '# other\n\nOther source.\n\n<Widget />\n'
+    );
     await expect(output('/docs/1.0/intro')).resolves.toContain('Version one.');
     await expect(output('/blog/post')).resolves.toContain('Post source.');
     await expect(output('/about')).resolves.toBe('# About\n\nAbout source.\n');
-    await expect(output('/docs/other')).resolves.toContain('From HTML.');
     await expect(output('/docs/tags')).resolves.toContain('From HTML.');
   });
 
@@ -235,19 +237,24 @@ describe('source processing of a whole site', () => {
     await expect(output('/blog')).resolves.toContain('From HTML.');
   });
 
+  const strict = {
+    contentSource: 'source',
+    source: { unknownComponents: 'fallback' },
+  } as const;
+
   it('reports fallbacks by reason, also when they come from the cache', async () => {
     const expected = expect.stringMatching(
       /4 from source, 1 fell back to HTML, 3 without a Markdown source\. Reasons:\n- component <Widget>: 1 \(\/docs\/other\)$/
     );
-    await build({ contentSource: 'source' });
+    await build(strict);
     expect(site.logger.report).toHaveBeenCalledWith('log', expected);
     site.logger.report.mockClear();
-    await build({ contentSource: 'source' });
+    await build(strict);
     expect(site.logger.report).toHaveBeenCalledWith('log', expected);
   });
 
   it('honors onSourceFallback', async () => {
-    await build({ contentSource: 'source', onSourceFallback: 'ignore' });
+    await build({ ...strict, onSourceFallback: 'ignore' });
     expect(site.logger.report).not.toHaveBeenCalled();
 
     site.logger.report.mockImplementation((severity, message) => {
@@ -256,13 +263,12 @@ describe('source processing of a whole site', () => {
       }
     });
     await expect(
-      build({ contentSource: 'source', onSourceFallback: 'throw' })
+      build({ ...strict, onSourceFallback: 'throw' })
     ).rejects.toThrow('component <Widget>');
     await expect(
       build({
         contentSource: 'source',
         onSourceFallback: 'throw',
-        source: { unknownComponents: 'remove' },
       })
     ).resolves.toMatchObject({ processedCount: 8 });
   });

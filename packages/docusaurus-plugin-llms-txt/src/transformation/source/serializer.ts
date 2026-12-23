@@ -13,8 +13,10 @@ import { unified } from 'unified';
 
 import { getMarkdownConfig } from '../../config';
 import { defaultPluginRegistry } from '../plugins/plugin-registry';
+import { findHandler } from './jsx';
 
 import type { Logger, MdastNode, MdastRoot, PluginOptions } from '../../types';
+import type { HandlerMap, ToMarkdownData, ToMarkdownExtension } from './jsx';
 import type { Handle, Info, State } from 'mdast-util-to-markdown';
 import type { Processor } from 'unified';
 
@@ -33,7 +35,7 @@ function withoutLineBreaks(node: MdastNode): MdastNode {
   if (node.type === 'break') {
     return { type: 'text', value: ' ' };
   }
-  if (node.type === 'text') {
+  if (node.type === 'text' || node.type === 'html') {
     return { ...node, value: String(node.value).replace(/\s*\n\s*/g, ' ') };
   }
   return node.children
@@ -175,27 +177,6 @@ function dropNeedlessEscapes(
   return signature(symmetric) === expected ? symmetric : join(kept);
 }
 
-type HandlerMap = Record<string, Handle | undefined>;
-interface ToMarkdownExtension {
-  handlers?: HandlerMap;
-  extensions?: ToMarkdownExtension[];
-}
-
-function findHandler(
-  extensions: readonly ToMarkdownExtension[],
-  name: string
-): Handle | undefined {
-  for (const extension of [...extensions].reverse()) {
-    const handler =
-      extension.handlers?.[name] ??
-      findHandler(extension.extensions ?? [], name);
-    if (handler) {
-      return handler;
-    }
-  }
-  return undefined;
-}
-
 /** A label without escapes, case and spacing, to look it up by. */
 const labelKey = (label: string): string =>
   label
@@ -248,9 +229,7 @@ function remarkReadableMarkdown(
   this: Processor,
   extensions: readonly unknown[] = []
 ): void {
-  const data = this.data() as {
-    toMarkdownExtensions?: ToMarkdownExtension[];
-  };
+  const data = this.data() as ToMarkdownData;
   data.toMarkdownExtensions ??= [];
   const list = data.toMarkdownExtensions;
   list.push(...(extensions as ToMarkdownExtension[]));

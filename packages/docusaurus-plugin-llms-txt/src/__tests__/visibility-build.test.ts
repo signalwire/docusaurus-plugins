@@ -239,9 +239,23 @@ describe('visibility tags in a built site', () => {
     ])('reports %s', async (_name, source, html, message) => {
       await writeSources({ [PAGE]: source });
       await writeHtml(`<h1>Page</h1>${html}`);
-      expect((await build()).markdown).toBe('');
+      const options = { source: { unknownComponents: 'fallback' } } as const;
+      expect((await build(options)).markdown).toBe('');
       expect(problems()).toMatch(message);
       expect(problems()).toContain('/docs/page');
+    });
+
+    it('keeps a component without a rule as written', async () => {
+      await writeSources({
+        [PAGE]:
+          '<llms-only>\n<Card a={b}>\n\nText {x()}\n\n</Card>\n</llms-only>\n\nA <llms-only><Badge /></llms-only>',
+      });
+      await writeHtml('<h1>Page</h1>[only 0]<p>A [only 1]</p>');
+      const { markdown } = await build();
+      expect(problems()).toBe('');
+      expect(markdown).toBe(
+        '# Page\n\n<Card a={b}>\n  Text {x()}\n</Card>\n\nA <Badge />\n'
+      );
     });
 
     it('does nothing when the tags are off', async () => {
@@ -262,7 +276,10 @@ describe('visibility tags in a built site', () => {
     it('writes nothing for a page with tags that needs its HTML', async () => {
       await writeSources(broken('<llms-only>x</llms-only>'));
       await writeHtml('<h1>Page</h1><p>From HTML.</p>');
-      const { doc, markdown } = await build({ contentSource: 'source' });
+      const { doc, markdown } = await build({
+        contentSource: 'source',
+        source: { unknownComponents: 'fallback' },
+      });
       expect(doc).toBeUndefined();
       expect(markdown).toBe('');
       expect(site.logger.report).toHaveBeenCalledWith(
@@ -272,7 +289,11 @@ describe('visibility tags in a built site', () => {
         )
       );
 
-      await build({ contentSource: 'source', onSourceFallback: 'throw' });
+      await build({
+        contentSource: 'source',
+        source: { unknownComponents: 'fallback' },
+        onSourceFallback: 'throw',
+      });
       expect(site.logger.report).toHaveBeenLastCalledWith(
         'throw',
         expect.stringContaining('No Markdown was written')
@@ -285,7 +306,10 @@ describe('visibility tags in a built site', () => {
         'docs/other.mdx': '<llms-only>x</llms-only>',
       });
       await writeHtml('<h1>Page</h1><p>From HTML.</p>');
-      const { markdown } = await build({ contentSource: 'source' });
+      const { markdown } = await build({
+        contentSource: 'source',
+        source: { unknownComponents: 'fallback' },
+      });
       expect(markdown).toBe('# Page\n\nFrom HTML.\n');
     });
 
@@ -296,6 +320,7 @@ describe('visibility tags in a built site', () => {
       await writeHtml('<h1>Page</h1><p>From HTML.</p>[only 0]');
       const { doc, markdown } = await build({
         contentSource: 'source',
+        source: { unknownComponents: 'fallback' },
         routeRules: [{ route: '/other', contentSource: 'html' }],
       });
       expect(problems()).toBe('');

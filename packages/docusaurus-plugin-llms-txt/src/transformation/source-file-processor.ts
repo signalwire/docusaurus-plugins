@@ -316,7 +316,7 @@ export function createSourceProcessor(
 
   /** What keeps a processed document from being published. */
   const problemsOf = (document: SourceDocument, root: MdastRoot): string[] =>
-    (source.unknownComponents ?? 'fallback') === 'fallback'
+    source.unknownComponents === 'fallback'
       ? [
           ...document.problems,
           ...unresolvedReferences(root).map(

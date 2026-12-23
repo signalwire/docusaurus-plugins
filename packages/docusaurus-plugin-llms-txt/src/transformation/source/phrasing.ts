@@ -210,6 +210,15 @@ export function toPhrasing(
           ]);
         });
         break;
+      case 'mdxJsxFlowElement':
+        block([
+          {
+            ...node,
+            type: 'mdxJsxTextElement',
+            children: toPhrasing(node.children ?? [], separator),
+          },
+        ]);
+        break;
       case 'thematicBreak':
       case 'definition':
         break;

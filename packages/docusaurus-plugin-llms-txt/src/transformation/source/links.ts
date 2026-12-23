@@ -12,6 +12,7 @@ import fs from 'fs-extra';
 import { visit } from 'unist-util-visit';
 
 import { ensureLeadingSlash } from '../../utils/url';
+import { isKept } from './jsx';
 import { isRelativeLocalUrl } from '../../visibility/ast';
 import { transformMarkdownLink } from '../plugins/rehype-links';
 
@@ -273,6 +274,7 @@ export function resolvePageLinks(
   visit(root as never, ['link', 'definition'], (node: MdastNode) => {
     const url = node.url as unknown;
     if (
+      isKept(node) ||
       typeof url !== 'string' ||
       url === '' ||
       url.startsWith('#') ||

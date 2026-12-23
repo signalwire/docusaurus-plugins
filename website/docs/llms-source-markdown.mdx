@@ -6,6 +6,7 @@ sidebar_position: 9
 
 import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
+import HomepageFeatures from '@site/src/components/HomepageFeatures';
 import EndpointExample from '@site/src/components/EndpointExample';
 import Partial from './_llms-source-partial.mdx';
 
@@ -13,7 +14,7 @@ export const apiVersion = 'v2';
 
 The hooks in `llms-source.ts` turn the components on this page into Markdown. {/* This comment never reaches a reader. */}
 
-<Partial product="Example" />
+<Partial product='Example' />
 
 ## Install
 
@@ -42,7 +43,13 @@ Replace `{account_id}`. Calls at 10:30 to sip:user@example.com are not directive
 
 :::
 
-<EndpointExample method="POST" path={`/${apiVersion}/calls`} />
+<EndpointExample method='POST' path={`/${apiVersion}/calls`} />
+
+## Components without a rule
+
+`llms-source.ts` says nothing about the next component, so the Markdown has its tag as written.
+
+<HomepageFeatures />
 
 <llms-only>
 

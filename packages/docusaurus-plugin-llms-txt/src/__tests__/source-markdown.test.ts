@@ -23,11 +23,15 @@ describe('Markdown from source', () => {
   const body = async (source: string, options?: PageOptions): Promise<string> =>
     (await site.render(source, options)).replace(/^# Source title\n\n?/, '');
   const withSource = (source: SourceOptions): PageOptions => ({ source });
+  /** Why the page is not generated when nothing may stay unresolved. */
   const reasons = async (
     source: string,
     options?: PageOptions
   ): Promise<readonly string[]> => {
-    const result = await site.run(source, options);
+    const result = await site.run(source, {
+      ...options,
+      source: { unknownComponents: 'fallback', ...options?.source },
+    });
     return result.kind === 'fallback' ? result.reasons : [];
   };
 
@@ -374,11 +378,125 @@ describe('Markdown from source', () => {
     });
   });
 
+  describe('components without a rule', () => {
+    it.each([
+      ['a tag and its props', '<Card title="A" n={1 + x} {...rest} open />'],
+      ['content on one line', '<Badge kind={kind}>new</Badge> and <Icon />.'],
+      [
+        'blocks',
+        '<Tabs>\n  <Tab label="npm">\n    Text.\n\n    - item\n  </Tab>\n</Tabs>',
+      ],
+      [
+        'a value over several lines',
+        '<Table\n  rows={[\n    1,\n    2,\n  ]}\n/>',
+      ],
+      [
+        'an expression',
+        'Value: {compute({ a: 1 })}.\n\n{list.map((i) => <B i={i} />)}',
+      ],
+      ['quotes', '<Card title=\'Say "hi"\' />'],
+    ])('keeps %s as written', async (_name, markdown) => {
+      await expect(body(markdown)).resolves.toBe(`${markdown}\n`);
+    });
+
+    it('processes the content of a tag it keeps', async () => {
+      await expect(
+        body(
+          [
+            "import Icon from './icon';",
+            "export const version = '2.1';",
+            '',
+            '<Card href="/docs/t">',
+            '  Version {version}, [guide](/docs/t). <Key k="A" />',
+            '  {/* comment */}',
+            '',
+            '  <Card><Drop /></Card>',
+            '</Card>',
+          ].join('\n'),
+          {
+            routes: [cachedRoute('/docs/t')],
+            markdown: { relativePaths: false },
+            ...withSource({
+              components: {
+                Key: (node, ctx) => `\`${String(ctx.attributes(node).k)}\``,
+                Drop: 'remove',
+              },
+            }),
+          }
+        )
+      ).resolves.toBe(
+        '<Card href="/docs/t">\n  Version 2.1, [guide](https://example.com/docs/t.md). `A`\n\n  <Card />\n</Card>\n'
+      );
+    });
+
+    it('fits it in headings, table cells and code', async () => {
+      await expect(
+        body(
+          [
+            '## Status <Badge>beta</Badge>',
+            '',
+            '<h3><Icon n={{\n  a: 1,\n}} /> Title</h3>',
+            '',
+            '<table><tr><td>',
+            '',
+            '<Card a={x || y}>',
+            '',
+            '  Text',
+            '',
+            '</Card>',
+            '',
+            '</td><td>{a || b}</td></tr></table>',
+            '',
+            'Run <code>get <Version /> {id()}</code>.',
+          ].join('\n')
+        )
+      ).resolves.toBe(
+        [
+          '## Status <Badge>beta</Badge>',
+          '',
+          '### <Icon n={{ a: 1, }} /> Title',
+          '',
+          '| <Card a={x \\|\\| y}>Text</Card> | {a \\|\\| b} |',
+          '| ------------------------------ | ---------- |',
+          '',
+          'Run `get <Version /> {id()}`.',
+          '',
+        ].join('\n')
+      );
+    });
+
+    it('survives handlers that move it or return their own node', async () => {
+      const components: SourceOptions['components'] = {
+        Wrap: async (node, ctx) => [
+          { type: 'blockquote', children: await ctx.children(node) },
+        ],
+        Same: (node) => node,
+      };
+      await expect(
+        body(
+          '<Wrap>\n  <Card>{x()} a</Card>\n</Wrap>\n\n<Same a="b" />',
+          withSource({ components })
+        )
+      ).resolves.toBe('> <Card>{x()} a</Card>\n\n<Same a="b" />\n');
+    });
+
+    it('keeps partials, links and JSON values it cannot resolve', async () => {
+      const markdown = [
+        '<Missing a="b" />',
+        '[x](./missing.mdx) ![y](./missing.png)',
+        '{require("./missing.json").a}',
+      ].join('\n\n');
+      await expect(
+        body(`import Missing from './_missing.mdx';\n\n${markdown}`)
+      ).resolves.toBe(`${markdown}\n`);
+    });
+  });
+
   describe('unknownComponents and fallbacks', () => {
     const page =
       'Before.\n\n<Unknown a={x()}>Inside.</Unknown>\n\nValue: {compute()}.';
 
-    it('falls back by default and reports every reason once', async () => {
+    it("'fallback' reports every reason once", async () => {
       await expect(
         reasons(`${page}\n\n<Unknown />\n\n<Other />`)
       ).resolves.toEqual([
@@ -1042,6 +1160,12 @@ describe('Markdown from source', () => {
       }),
     ]);
     expect(first).toContain('\n1\n');
-    expect(second).toEqual({ kind: 'fallback', reasons: ['expression {a}'] });
+    expect(second).toMatchObject({ kind: 'source' });
+    await expect(
+      site.render('{a}', {
+        sourceFilePath: 'docs/two.mdx',
+        routePath: '/docs/two',
+      })
+    ).resolves.toContain('\n{a}\n');
   });
 });

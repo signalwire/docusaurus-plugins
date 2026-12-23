@@ -9,7 +9,8 @@ switch single routes.
 `markdown.source` holds the hooks: `components` turns React components into Markdown, `renderPage`
 takes over whole pages (also ones without a source file), and `remarkPlugins` and `transformOutput`
 run before and after. Partials, imported JSON files, static expressions, admonitions and HTML
-written as JSX are handled without configuration. Pages that need the built site fall back to HTML,
-and `onSourceFallback` decides how that is reported.
+written as JSX are handled without configuration. A component without a rule stays as written; set
+`unknownComponents` to `'fallback'` to use the built HTML of such a page, or to `'unwrap'` or
+`'remove'`. `onSourceFallback` decides how pages that fall back to HTML are reported.
 
 Fix `llms-full.txt` losing its page content on cached builds with `enableFiles: false`.

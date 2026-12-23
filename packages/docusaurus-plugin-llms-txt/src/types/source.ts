@@ -117,7 +117,7 @@ export type ComponentHandler = (
 export type ComponentRule = ComponentHandler | 'unwrap' | 'remove';
 
 /** What to do with a component nothing handles. */
-export type UnknownComponentsPolicy = 'fallback' | 'unwrap' | 'remove';
+export type UnknownComponentsPolicy = 'keep' | 'fallback' | 'unwrap' | 'remove';
 
 export type RenderPageResult = string | MdastRoot | undefined;
 
@@ -142,7 +142,9 @@ export interface SourceOptions {
    * What to do with components without a rule, and with anything else that
    * cannot be resolved from source: non-static expressions, unresolved
    * partials, file links and local assets.
-   * - `'fallback'` (default): use the built HTML for the whole page
+   * - `'keep'` (default): leave it in the Markdown as written. The content of
+   *   a component is still processed
+   * - `'fallback'`: use the built HTML for the whole page
    * - `'unwrap'`: keep the component's children, drop the rest
    * - `'remove'`: drop the component with its children
    */

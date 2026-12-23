@@ -390,7 +390,12 @@ export const pluginOptionsSchema = Joi.object<PluginOptions>({
           Joi.string().valid('unwrap', 'remove')
         )
       ),
-      unknownComponents: Joi.string().valid('fallback', 'unwrap', 'remove'),
+      unknownComponents: Joi.string().valid(
+        'keep',
+        'fallback',
+        'unwrap',
+        'remove'
+      ),
       renderPage: Joi.function(),
       remarkPlugins: Joi.array().items(Joi.any()),
       transformOutput: Joi.function(),

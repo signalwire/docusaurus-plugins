@@ -7,6 +7,7 @@
 
 import { toString } from 'mdast-util-to-string';
 
+import { isKept } from './jsx';
 import {
   nestable,
   strongNode,
@@ -136,6 +137,14 @@ async function convertList(
     : [];
 }
 
+/** Text for code, where a component that stays is part of the code. */
+const codeText = (nodes: readonly MdastNode[], ctx: SourceContext): string =>
+  nodes
+    .map((node) =>
+      isKept(node) ? ctx.toMarkdown(node) : toString(node as never)
+    )
+    .join('');
+
 async function convertPre(
   node: MdastNode,
   ctx: SourceContext
@@ -147,9 +156,10 @@ async function convertPre(
       ''
   );
   // Read expression values directly: `ctx.children` folds line breaks.
-  const value = (await ctx.children({ ...(code ?? node), preformatted: true }))
-    .map((child) => toString(child as never))
-    .join('');
+  const value = codeText(
+    await ctx.children({ ...(code ?? node), preformatted: true }),
+    ctx
+  );
   return [
     {
       type: 'code',
@@ -248,7 +258,7 @@ export async function convertHtmlElement(
     case 'kbd':
     case 'samp':
     case 'tt': {
-      const value = toString((await inlineChildren()) as never).trim();
+      const value = codeText(await inlineChildren(), ctx).trim();
       return value ? [{ type: 'inlineCode', value }] : [];
     }
     case 'br':

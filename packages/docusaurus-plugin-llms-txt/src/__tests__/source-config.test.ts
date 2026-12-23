@@ -55,7 +55,7 @@ describe('contentSource', () => {
     { routeRules: [{ route: '/a', contentSource: 'x' }] },
     { onSourceFallback: 'error' },
     { source: { components: { X: 'skip' } } },
-    { source: { unknownComponents: 'keep' } },
+    { source: { unknownComponents: 'skip' } },
     { source: { unknown: 1 } },
   ])('rejects %j', (markdown) => {
     expect(() => getConfig({ markdown } as never)).toThrow();
