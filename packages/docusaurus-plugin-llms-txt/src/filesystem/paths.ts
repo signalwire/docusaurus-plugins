@@ -9,9 +9,9 @@ import path from 'path';
 
 import { normalizeUrl } from '@docusaurus/utils';
 
-import { MD_EXTENSION } from '../constants';
+import { MD_EXTENSION } from '../constants.js';
 
-import type { PluginOptions, DirectoryConfig } from '../types';
+import type { PluginOptions, DirectoryConfig } from '../types/index.js';
 
 /**
  * Path management service that consolidates common path operations

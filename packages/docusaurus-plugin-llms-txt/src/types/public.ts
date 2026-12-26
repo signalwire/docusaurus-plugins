@@ -5,19 +5,29 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-import { Joi } from '@docusaurus/utils-validation';
+import * as validation from '@docusaurus/utils-validation';
 
 import {
   DEFAULT_CONTENT_SELECTORS,
   DEFAULT_EXCLUDE_ROUTES,
   PLUGIN_NAME,
-} from '../constants';
+} from '../constants.js';
+import { defaultExport } from '../utils/default-export.js';
 
-import type { ContentSource, OnSourceFallback, SourceOptions } from './source';
+import type {
+  AfterExport,
+  ComponentRule,
+  RenderPage,
+  TransformOutput,
+  UnknownComponentsPolicy,
+} from './source.js';
 import type { ReportingSeverity } from '@docusaurus/types';
 import type { Options as RemarkGfmOptions } from 'remark-gfm';
 import type { Options as RemarkStringifyOptions } from 'remark-stringify';
 import type { Plugin, Settings } from 'unified';
+
+const { Joi } =
+  defaultExport<typeof import('@docusaurus/utils-validation')>(validation);
 
 // ============================================================================
 // USER CONFIGURATION TYPES
@@ -63,8 +73,6 @@ export interface RouteRule {
   readonly route: string;
   /** Override content selectors for this path */
   readonly contentSelectors?: readonly string[];
-  /** Override `markdown.contentSource` for this path */
-  readonly contentSource?: ContentSource;
 }
 
 /**
@@ -101,24 +109,42 @@ export interface MarkdownOptions {
   readonly enableFiles?: boolean;
   /** Whether to use relative paths in links (default: true) */
   readonly relativePaths?: boolean;
+
+  // Pages with an .md or .mdx source file
   /**
-   * What Markdown is generated from (default: 'html')
-   * - `'html'`: the built HTML page
-   * - `'source'`: the page's `.md`/`.mdx` file. Pages that cannot be
-   *   generated from source use the built HTML instead.
+   * How to export MDX components, by tag name. Components without a rule
+   * that import a Markdown file export that file. `Tabs`, `TabItem`,
+   * `CodeBlock`, `Details`, `Admonition` and HTML elements have built-in
+   * rules, which yours replace
    */
-  readonly contentSource?: ContentSource;
-  /** Options for `contentSource: 'source'`, ignored for HTML routes */
-  readonly source?: SourceOptions;
+  readonly components?: Readonly<Record<string, ComponentRule>>;
   /**
-   * How to report pages with `contentSource: 'source'` that fell back to
-   * HTML (default: 'log')
+   * What to do with components without a rule (default: 'keep')
+   * - `'keep'`: leave the component in the Markdown as written, with its
+   *   content exported. The build lists these components in one warning
+   * - `'unwrap'`: export only the content of the component
+   * - `'remove'`: drop the component with its content
+   * - `'throw'`: fail the build, naming the components and pages
    */
-  readonly onSourceFallback?: OnSourceFallback;
+  readonly unknownComponents?: UnknownComponentsPolicy;
   /**
-   * Apply `<llms-only>` and `<llms-ignore>` in Markdown files (default: true)
+   * Unified plugins run on the MDX tree of a page, partial or `ctx.parse`
+   * text after the site's own remark plugins and before the component rules.
+   * They only affect the exports. JSX, expressions and code block
+   * metastrings are still in the tree
    */
-  readonly visibilityTags?: boolean;
+  readonly mdxRemarkPlugins?: readonly PluginInput[];
+  /**
+   * Import aliases for Markdown and data files, relative to the site
+   * directory, e.g. `{ '@snippets': '../snippets' }`. `@site` is built in
+   */
+  readonly aliases?: Readonly<Record<string, string>>;
+
+  // Every page
+  /** Write a page yourself. Return `undefined` to export it as usual */
+  readonly renderPage?: RenderPage;
+  /** Last step per page, for example to add front matter */
+  readonly transformOutput?: TransformOutput;
 
   // What routes get .md files generated
   /** Include docs in markdown generation (default: true) */
@@ -137,8 +163,8 @@ export interface MarkdownOptions {
   /** Exclude specific routes from markdown generation */
   readonly excludeRoutes?: readonly string[];
 
-  // Content extraction and processing
-  /** CSS selectors for content extraction */
+  // Pages without a source file, which are converted from their built HTML
+  /** CSS selectors for the content of a built page */
   readonly contentSelectors?: readonly string[];
   /** Route-specific processing rules */
   readonly routeRules?: readonly RouteRule[];
@@ -156,9 +182,9 @@ export interface MarkdownOptions {
   readonly beforeDefaultRehypePlugins?: readonly PluginInput[];
   /** Custom rehype plugins run after built-in processing */
   readonly rehypePlugins?: readonly PluginInput[];
-  /** Custom remark plugins run before built-in processing */
+  /** Custom remark plugins run on every finished page, before remark-gfm */
   readonly beforeDefaultRemarkPlugins?: readonly PluginInput[];
-  /** Custom remark plugins run after built-in processing */
+  /** Custom remark plugins run on every finished page, after remark-gfm */
   readonly remarkPlugins?: readonly PluginInput[];
 }
 
@@ -308,10 +334,15 @@ export interface PluginOptions {
   // Grouped configuration options
   /** Markdown file generation - controls .md file creation and processing */
   readonly markdown?: MarkdownOptions;
-  /** llms.txt index file - controls what goes in main /llms.txt */
-  readonly llmsTxt?: LlmsTxtOptions;
+  /**
+   * llms.txt index file - controls what goes in main /llms.txt. `false`
+   * writes no llms.txt
+   */
+  readonly llmsTxt?: false | LlmsTxtOptions;
   /** User interface features configuration */
   readonly ui?: UiOptions;
+  /** Runs after `docusaurus build` has written every export */
+  readonly afterExport?: AfterExport;
 }
 
 // ============================================================================
@@ -325,9 +356,9 @@ export type {
   PluginError,
   PluginConfigError,
   PluginValidationError,
-} from '../errors';
+} from '../errors/index.js';
 
-export { isPluginError } from '../errors';
+export { isPluginError } from '../errors/index.js';
 
 // ============================================================================
 // LOGGING INTERFACE
@@ -381,35 +412,20 @@ export const pluginOptionsSchema = Joi.object<PluginOptions>({
   markdown: Joi.object({
     enableFiles: Joi.boolean().default(true),
     relativePaths: Joi.boolean().default(true),
-    contentSource: Joi.string().valid('html', 'source').default('html'),
-    source: Joi.object({
-      components: Joi.object().pattern(
-        Joi.string(),
-        Joi.alternatives().try(
-          Joi.function(),
-          Joi.string().valid('unwrap', 'remove')
-        )
-      ),
-      unknownComponents: Joi.string().valid(
-        'keep',
-        'fallback',
-        'unwrap',
-        'remove'
-      ),
-      renderPage: Joi.function(),
-      remarkPlugins: Joi.array().items(Joi.any()),
-      transformOutput: Joi.function(),
-      titleHeading: Joi.boolean(),
-      description: Joi.string().valid('omit', 'paragraph', 'blockquote'),
-      links: Joi.string().valid('resolve', 'preserve'),
-      aliases: Joi.object().pattern(Joi.string(), Joi.string()),
-      admonitionKeywords: Joi.array().items(Joi.string()),
-      cacheKey: Joi.string().allow(''),
-    }).default({}),
-    onSourceFallback: Joi.string()
-      .valid('ignore', 'log', 'warn', 'throw')
-      .default('log'),
-    visibilityTags: Joi.boolean().default(true),
+    components: Joi.object().pattern(
+      Joi.string(),
+      Joi.alternatives().try(
+        Joi.function(),
+        Joi.string().valid('keep', 'unwrap', 'remove')
+      )
+    ),
+    unknownComponents: Joi.string()
+      .valid('keep', 'unwrap', 'remove', 'throw')
+      .default('keep'),
+    mdxRemarkPlugins: Joi.array().items(Joi.any()).default([]),
+    aliases: Joi.object().pattern(Joi.string(), Joi.string()).default({}),
+    renderPage: Joi.function(),
+    transformOutput: Joi.function(),
     includeDocs: Joi.boolean().default(true),
     includeVersionedDocs: Joi.boolean().default(true),
     includeBlog: Joi.boolean().default(false),
@@ -428,7 +444,6 @@ export const pluginOptionsSchema = Joi.object<PluginOptions>({
         Joi.object({
           route: Joi.string().required(),
           contentSelectors: Joi.array().items(Joi.string()),
-          contentSource: Joi.string().valid('html', 'source'),
         })
       )
       .default([]),
@@ -522,7 +537,9 @@ export const pluginOptionsSchema = Joi.object<PluginOptions>({
         })
       )
       .default([]),
-  }).default({}),
+  })
+    .allow(false)
+    .default({}),
 
   // User interface features configuration
   ui: Joi.object({
@@ -565,4 +582,6 @@ export const pluginOptionsSchema = Joi.object<PluginOptions>({
       )
       .default(false),
   }).default({}),
+
+  afterExport: Joi.function(),
 });

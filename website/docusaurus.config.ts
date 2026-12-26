@@ -1,6 +1,7 @@
 import { themes as prismThemes } from 'prism-react-renderer';
 import type { Config } from '@docusaurus/types';
 import type * as Preset from '@docusaurus/preset-classic';
+import { withLlmsTags } from '@signalwire/docusaurus-plugin-llms-txt';
 import type { PluginOptions } from '@signalwire/docusaurus-plugin-llms-txt/public';
 import llmsSource from './llms-source';
 // This runs in Node.js - Don't use client-side code here (browser APIs, JSX...)
@@ -18,12 +19,13 @@ const config: Config = {
     experimental_router: 'browser',
   },
 
-  markdown: {
+  // Gives <llms-only> and <llms-ignore> their meaning.
+  markdown: withLlmsTags({
     hooks: {
       onBrokenMarkdownLinks: 'warn',
       onBrokenMarkdownImages: 'throw'
     }
-  },
+  }),
 
   // Set the production url of your site here
   url: 'https://your-docusaurus-site.example.com',
@@ -60,11 +62,8 @@ const config: Config = {
         markdown: {
           enableFiles: true,
           relativePaths: true,
-          // Generate Markdown from the MDX files. Set this to 'html' to compare
-          // with the output of the built pages.
-          contentSource: 'source',
-          source: llmsSource,
-          onSourceFallback: 'log',
+          // How pages with an MDX file are exported.
+          ...llmsSource,
           includeBlog: true,
           includePages: true,
           includeDocs: true,
@@ -73,16 +72,6 @@ const config: Config = {
           excludeRoutes: [
             '/docs/tutorial-extras/**',
             '/docs/tutorial-basics/create-a-document'
-          ],
-
-          // Content processing and transformation
-          routeRules: [
-            // Global route rules for cross-cutting concerns only
-            {
-              // This page shows the visibility tags with the other backend.
-              route: '/docs/llms-visibility-html-fallback',
-              contentSource: 'html',
-            },
           ],
         },
 

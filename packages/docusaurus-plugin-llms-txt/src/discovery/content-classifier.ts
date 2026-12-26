@@ -5,14 +5,15 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+import { getLlmsTxtOptions } from '../config/index.js';
 import {
   DOCUSAURUS_BLOG_PLUGIN,
   DOCUSAURUS_PAGES_PLUGIN,
   CONTENT_TYPES,
   type ContentType,
-} from '../constants';
+} from '../constants.js';
 
-import type { PluginOptions } from '../types';
+import type { PluginOptions } from '../types/index.js';
 import type { PluginRouteConfig } from '@docusaurus/types';
 
 /**
@@ -154,7 +155,7 @@ export function shouldProcessRoute(
   // For processing, we need to include routes that are in EITHER
   // markdown OR llmsTxt
   const markdown = options.markdown ?? {};
-  const llmsTxt = options.llmsTxt ?? {};
+  const llmsTxt = getLlmsTxtOptions(options);
 
   const unionConfig: IncludeFilterConfig = {
     includeDocs:

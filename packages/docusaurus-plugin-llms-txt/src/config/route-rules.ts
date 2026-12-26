@@ -7,17 +7,16 @@
 
 import { createMatcher } from '@docusaurus/utils';
 
-import { ensureLeadingSlash, generateSectionId } from '../utils';
-import { getLlmsTxtConfig, getMarkdownConfig } from './index';
+import { getLlmsTxtConfig, getMarkdownConfig } from './index.js';
+import { ensureLeadingSlash, generateSectionId } from '../utils/index.js';
 
 import type {
-  ContentSource,
   RouteRule,
   SectionRoute,
   SectionDefinition,
   PluginOptions,
   EffectiveConfig,
-} from '../types';
+} from '../types/index.js';
 
 /**
  * Find matching section route with section ID
@@ -101,22 +100,6 @@ export function findMostSpecificGlobalRule(
 }
 
 /**
- * What a route's Markdown is generated from: the most specific route rule
- * that sets `contentSource`, else the global option.
- */
-export function resolveContentSource(
-  path: string,
-  config: PluginOptions
-): ContentSource {
-  const markdown = getMarkdownConfig(config);
-  const rule = findMostSpecificGlobalRule(
-    path,
-    markdown.routeRules.filter((candidate) => candidate.contentSource)
-  );
-  return rule?.contentSource ?? markdown.contentSource;
-}
-
-/**
  * Resolve route configuration using precedence logic
  */
 export function resolveRouteConfiguration(
@@ -187,13 +170,4 @@ export function getEffectiveConfigForRoute(
 ): EffectiveConfig {
   // Use new route resolution logic with the updated signature
   return resolveRouteConfiguration(routePath, globalConfig);
-}
-
-/** Whether any page has its Markdown generated from built HTML on purpose. */
-export function usesHtmlSource(config: PluginOptions): boolean {
-  const { contentSource, routeRules } = getMarkdownConfig(config);
-  return (
-    contentSource === 'html' ||
-    routeRules.some((rule) => rule.contentSource === 'html')
-  );
 }

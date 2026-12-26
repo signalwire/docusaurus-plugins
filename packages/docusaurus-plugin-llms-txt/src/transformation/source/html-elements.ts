@@ -7,8 +7,9 @@
 
 import { toString } from 'mdast-util-to-string';
 
-import { isKept } from './jsx';
+import { isKept } from './jsx.js';
 import {
+  isElement,
   nestable,
   strongNode,
   textNode,
@@ -16,17 +17,16 @@ import {
   toCellContent,
   toFlow,
   toPhrasing,
-} from './phrasing';
-import { isMdxElement } from '../../visibility/ast';
+} from './phrasing.js';
 
-import type { MdastNode, SourceContext } from '../../types';
+import type { MdastNode, SourceContext } from '../../types/index.js';
 
 /** Elements that only carry layout or styling: keep what is inside. */
 const TRANSPARENT = new Set(
   (
     'abbr address article aside bdi bdo big center cite data dfn div fieldset ' +
     'figcaption figure font footer form header hgroup ins label legend main ' +
-    'mark nav p picture q ruby search section small span sub sup time u'
+    'mark nav p picture q ruby search section small span time u'
   ).split(' ')
 );
 
@@ -63,11 +63,14 @@ function childElements(node: MdastNode, names: readonly string[]): MdastNode[] {
     if (child.type === 'paragraph') {
       return childElements(child, names);
     }
-    return isMdxElement(child as never) && names.includes(String(child.name))
+    return isElement(child) && names.includes(String(child.name))
       ? [child]
       : [];
   });
 }
+
+/** The limit for `colspan` in HTML is 1000, which no table here needs. */
+const MAX_COLUMN_SPAN = 50;
 
 async function convertTable(
   node: MdastNode,
@@ -78,18 +81,30 @@ async function convertTable(
       child.name === 'tr' ? [child] : rowsOf(child)
     );
   const rows: MdastNode[][] = [];
+  /** Rows below that a cell above reaches into, by column. */
+  const spans: number[] = [];
   for (const row of rowsOf(node)) {
     const cells: MdastNode[] = [];
-    for (const cell of childElements(row, ['th', 'td'])) {
-      cells.push({
-        type: 'tableCell',
-        children: toCellContent(await ctx.children(cell)),
-      });
-      const span = Number(ctx.attributes(cell).colSpan ?? 1);
-      for (let extra = 1; extra < Math.min(span, 50); extra += 1) {
+    const fillSpans = (): void => {
+      while ((spans[cells.length] ?? 0) > 0) {
+        spans[cells.length] = (spans[cells.length] ?? 0) - 1;
         cells.push({ type: 'tableCell', children: [] });
       }
+    };
+    for (const cell of childElements(row, ['th', 'td'])) {
+      fillSpans();
+      const { colSpan, rowSpan } = ctx.attributes(cell);
+      const width = Math.min(Number(colSpan ?? 1), MAX_COLUMN_SPAN);
+      const children = toCellContent(await ctx.children(cell));
+      for (let column = 0; column < width; column += 1) {
+        spans[cells.length] = Number(rowSpan ?? 1) - 1;
+        cells.push({
+          type: 'tableCell',
+          children: column === 0 ? children : [],
+        });
+      }
     }
+    fillSpans();
     if (cells.length > 0) {
       rows.push(cells);
     }
@@ -145,46 +160,115 @@ const codeText = (nodes: readonly MdastNode[], ctx: SourceContext): string =>
     )
     .join('');
 
+/** Read the text of a code element, with the line breaks of expressions. */
+async function codeNode(
+  node: MdastNode,
+  attributes: Record<string, unknown>,
+  ctx: SourceContext
+): Promise<MdastNode> {
+  const className = String(attributes.className ?? attributes.class ?? '');
+  const value = codeText(
+    await ctx.children({ ...node, preformatted: true }),
+    ctx
+  );
+  return {
+    type: 'code',
+    lang: /\blanguage-(?<lang>\S+)/.exec(className)?.groups?.lang ?? null,
+    meta: null,
+    value: value.replace(/^\n|\n$/g, ''),
+  };
+}
+
 async function convertPre(
   node: MdastNode,
   ctx: SourceContext
 ): Promise<MdastNode[]> {
-  const [code] = childElements(node, ['code']);
-  const className = String(
-    ctx.attributes(code ?? node).className ??
-      ctx.attributes(code ?? node).class ??
-      ''
-  );
-  // Read expression values directly: `ctx.children` folds line breaks.
-  const value = codeText(
-    await ctx.children({ ...(code ?? node), preformatted: true }),
-    ctx
-  );
+  const code = childElements(node, ['code'])[0] ?? node;
+  return [await codeNode(code, ctx.attributes(code), ctx)];
+}
+
+/** `<CodeBlock language="js" title="a.js">` of the Docusaurus theme. */
+export async function convertCodeBlock(
+  node: MdastNode,
+  ctx: SourceContext
+): Promise<MdastNode[]> {
+  const attributes = ctx.attributes(node);
+  const title = textAttribute(attributes, 'title');
+  const code = await codeNode(node, attributes, ctx);
   return [
     {
-      type: 'code',
-      lang: /\blanguage-(?<lang>\S+)/.exec(className)?.groups?.lang ?? null,
-      meta: null,
-      value: value.replace(/^\n|\n$/g, ''),
+      ...code,
+      lang: textAttribute(attributes, 'language') ?? code.lang,
+      meta: title ? `title="${title.replace(/"/g, "'")}"` : null,
     },
   ];
 }
 
-async function convertDetails(
+/** Content under a line in bold. */
+const labelled = (
+  label: MdastNode[],
+  content: readonly MdastNode[]
+): MdastNode[] => [
+  ...(label.length > 0
+    ? [{ type: 'paragraph', children: [strongNode(label)] }]
+    : []),
+  ...toFlow(content),
+];
+
+/** `<details>`, and `<Details summary="...">` of the Docusaurus theme. */
+export async function convertDetails(
   node: MdastNode,
   ctx: SourceContext
 ): Promise<MdastNode[]> {
-  const [summary] = childElements(node, ['summary']);
-  const label = summary
-    ? tidyPhrasing(toPhrasing(await ctx.children(summary)))
-    : [];
-  const body = await ctx.children(node);
-  return [
-    ...(label.length > 0
-      ? [{ type: 'paragraph', children: [strongNode(label)] }]
-      : []),
-    ...toFlow(body),
-  ];
+  const [element] = childElements(node, ['summary']);
+  const summary = textAttribute(ctx.attributes(node), 'summary') ?? '';
+  const label = element ? await ctx.children(element) : [textNode(summary)];
+  return labelled(tidyPhrasing(toPhrasing(label)), await ctx.children(node));
+}
+
+/** `<Tabs>` can hold the labels of its `<TabItem>`s. */
+export function convertTabs(
+  node: MdastNode,
+  ctx: SourceContext
+): Promise<MdastNode[]> {
+  const { values } = ctx.attributes(node);
+  const labels = new Map(
+    (Array.isArray(values) ? values : []).map(
+      ({ value, label }: { value?: unknown; label?: unknown }) => [value, label]
+    )
+  );
+  const withLabel = (child: MdastNode): MdastNode => {
+    if (child.type === 'paragraph') {
+      return { ...child, children: (child.children ?? []).map(withLabel) };
+    }
+    const label =
+      isElement(child) && child.name === 'TabItem'
+        ? labels.get(ctx.attributes(child).value)
+        : undefined;
+    return typeof label === 'string'
+      ? {
+          ...child,
+          attributes: [
+            { type: 'mdxJsxAttribute', name: 'label', value: label },
+            ...child.attributes,
+          ],
+        }
+      : child;
+  };
+  return ctx.children({
+    ...node,
+    children: (node.children ?? []).map(withLabel),
+  });
+}
+
+export async function convertTabItem(
+  node: MdastNode,
+  ctx: SourceContext
+): Promise<MdastNode[]> {
+  const attributes = ctx.attributes(node);
+  const label =
+    textAttribute(attributes, 'label') ?? textAttribute(attributes, 'value');
+  return labelled(label ? [textNode(label)] : [], await ctx.children(node));
 }
 
 /**
@@ -254,6 +338,19 @@ export async function convertHtmlElement(
     case 's':
     case 'strike':
       return wrap('delete');
+    case 'sub':
+    case 'sup': {
+      // Without the tag, 10 to the 6th would become 106.
+      const tag = (value: string): MdastNode => ({
+        type: 'html',
+        value,
+        data: { inline: true },
+      });
+      const children = await inlineChildren();
+      return children.length > 0
+        ? [tag(`<${name}>`), ...children, tag(`</${name}>`)]
+        : [];
+    }
     case 'code':
     case 'kbd':
     case 'samp':
@@ -293,16 +390,14 @@ export async function convertHtmlElement(
       return convertDetails(node, ctx);
     case 'img': {
       const attributes = ctx.attributes(node);
-      const url = textAttribute(attributes, 'src');
-      return url
-        ? [
-            {
-              type: 'image',
-              url,
-              alt: textAttribute(attributes, 'alt') ?? '',
-              title: textAttribute(attributes, 'title') ?? null,
-            },
-          ]
+      const alt = textAttribute(attributes, 'alt') ?? '';
+      const title = textAttribute(attributes, 'title') ?? null;
+      const url = attributes.src;
+      if (url === '') {
+        return [textNode(alt)];
+      }
+      return typeof url === 'string'
+        ? [{ type: 'image', url, alt, title }]
         : undefined;
     }
     default:

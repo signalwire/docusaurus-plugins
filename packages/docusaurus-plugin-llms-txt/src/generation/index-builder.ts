@@ -5,18 +5,18 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-import { getLlmsTxtConfig, getMarkdownConfig } from '../config';
+import { getLlmsTxtConfig, getMarkdownConfig } from '../config/index.js';
 import {
   ROOT_ROUTE_PATH,
   INDEX_ROUTE_PATH,
   DEFAULT_SITE_TITLE,
-} from '../constants';
-import { buildDocumentTree } from '../organization/tree-builder';
-import { renderTreeAsMarkdown } from '../organization/tree-renderer';
-import { formatUrl } from '../utils/url';
+} from '../constants.js';
+import { buildDocumentTree } from '../organization/tree-builder.js';
+import { renderTreeAsMarkdown } from '../organization/tree-renderer.js';
+import { formatUrl } from '../utils/url.js';
 
-import type { ProcessedAttachment } from '../processing/attachment-processor';
-import type { DocInfo, PluginOptions, TreeNode } from '../types';
+import type { ProcessedAttachment } from '../processing/attachment-processor.js';
+import type { DocInfo, PluginOptions, TreeNode } from '../types/index.js';
 
 /**
  * Build complete llms.txt content from processed documents

@@ -10,7 +10,7 @@ import type {
   Logger,
   CachedRouteInfo,
   ValidationResult,
-} from '../types';
+} from '../types/index.js';
 import type { RouteConfig, PluginRouteConfig } from '@docusaurus/types';
 
 /**

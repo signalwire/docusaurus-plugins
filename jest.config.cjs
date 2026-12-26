@@ -40,7 +40,7 @@ const tsPipelineTransform = {
 };
 
 const pluginPipelineTests = [
-  '<rootDir>/packages/docusaurus-plugin-llms-txt/src/__tests__/visibility-*.test.ts',
+  '<rootDir>/packages/docusaurus-plugin-llms-txt/src/__tests__/llms-tags*.test.ts',
   '<rootDir>/packages/docusaurus-plugin-llms-txt/src/__tests__/source-*.test.ts',
 ];
 
@@ -50,7 +50,12 @@ const common = {
   moduleFileExtensions: ['ts', 'tsx', 'js', 'jsx', 'json'],
   // Lets tests inside packages/ reach the shared harness without a relative
   // path that climbs out of their own package.
-  moduleNameMapper: { '^@test/(.*)$': '<rootDir>/test/$1' },
+  moduleNameMapper: {
+    '^@test/(.*)$': '<rootDir>/test/$1',
+    // The plugin is ESM, whose relative imports have the extension of the
+    // compiled file.
+    '^(\\.{1,2}/.*)\\.js$': ['$1.ts', '$1.js'],
+  },
   testPathIgnorePatterns: [
     '/node_modules/',
     '/development/',
@@ -77,7 +82,7 @@ module.exports = {
       ],
       testPathIgnorePatterns: [
         ...common.testPathIgnorePatterns,
-        '/visibility-[^/]+\\.test\\.ts$',
+        '/llms-tags[^/]*\\.test\\.ts$',
         '/source-[^/]+\\.test\\.ts$',
       ],
     },
@@ -85,6 +90,7 @@ module.exports = {
       ...common,
       displayName: 'plugin-pipeline',
       testEnvironment: 'node',
+      resolver: '<rootDir>/test/esm-resolver.cjs',
       testMatch: pluginPipelineTests,
       transform: tsPipelineTransform,
       transformIgnorePatterns: [],

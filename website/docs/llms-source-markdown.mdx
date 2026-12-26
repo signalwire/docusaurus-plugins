@@ -8,6 +8,8 @@ import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 import HomepageFeatures from '@site/src/components/HomepageFeatures';
 import EndpointExample from '@site/src/components/EndpointExample';
+import CodeBlock from '@theme/CodeBlock';
+import componentSource from '!!raw-loader!@site/src/components/EndpointExample/index.tsx';
 import Partial from './_llms-source-partial.mdx';
 
 export const apiVersion = 'v2';
@@ -44,6 +46,12 @@ Replace `{account_id}`. Calls at 10:30 to sip:user@example.com are not directive
 :::
 
 <EndpointExample method='POST' path={`/${apiVersion}/calls`} />
+
+## Imported files
+
+<CodeBlock language="tsx" title="EndpointExample/index.tsx">{componentSource}</CodeBlock>
+
+<img src={require('@site/blog/2021-08-26-welcome/docusaurus-plushie-banner.jpeg').default} alt="Docusaurus plushie" width="300" />
 
 ## Components without a rule
 

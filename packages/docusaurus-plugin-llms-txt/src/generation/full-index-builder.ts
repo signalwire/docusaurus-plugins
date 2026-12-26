@@ -9,22 +9,22 @@ import path from 'path';
 
 import fs from 'fs-extra';
 
-import { getLlmsTxtConfig, getMarkdownConfig } from '../config';
-import { buildUnifiedDocumentTree } from './index-builder';
+import { buildUnifiedDocumentTree } from './index-builder.js';
+import { getLlmsTxtConfig, getMarkdownConfig } from '../config/index.js';
 import {
   processMarkdownForFullContent,
   processSourceMarkdownForFullContent,
   processAttachmentForFullContent,
-} from '../utils/full-content-processor';
+} from '../utils/full-content-processor.js';
 
-import type { ProcessedAttachment } from '../processing/attachment-processor';
+import type { ProcessedAttachment } from '../processing/attachment-processor.js';
 import type {
   DocInfo,
   DirectoryConfig,
   Logger,
   PluginOptions,
   TreeNode,
-} from '../types';
+} from '../types/index.js';
 
 /**
  * Build complete llms-full.txt content organized by category with header

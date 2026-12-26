@@ -11,33 +11,17 @@ import remarkGfm from 'remark-gfm';
 import remarkStringify from 'remark-stringify';
 import { unified } from 'unified';
 
-import { handlePreElement } from './code-block-handler';
-import rehypeLinks from './rehype-links';
-import rehypeTables from './rehype-tables';
-import { FILL_TAG } from '../../visibility/html-markers';
-import { remarkKeptJsx } from '../source/jsx';
-import { toCellContent } from '../source/phrasing';
+import { handlePreElement } from './code-block-handler.js';
+import rehypeLinks from './rehype-links.js';
+import rehypeTables from './rehype-tables.js';
 
 import type {
   Logger,
   MarkdownConversionOptions,
   RehypeLinksOptions,
   PluginInput,
-} from '../../types';
-import type { LlmsOnlyContent } from '../../visibility/html-markers';
-import type { Element, Properties } from 'hast';
+} from '../../types/index.js';
 import type { Processor } from 'unified';
-
-/** Put finished `<llms-only>` content where its placeholder is. */
-function fillHandlers({ fills }: LlmsOnlyContent): Record<string, never> {
-  const handler = (_state: unknown, node: Element): unknown => {
-    const { key, cell } = node.properties as Properties & { cell?: boolean };
-    const [fileId = '', index] = String(key).split('-');
-    const nodes = fills.get(fileId)?.[Number(index)]?.nodes ?? [];
-    return cell ? toCellContent(nodes) : [...nodes];
-  };
-  return { [FILL_TAG]: handler as never };
-}
 
 /**
  * Simplified plugin registry class
@@ -117,7 +101,6 @@ export class PluginRegistry {
       handlers: {
         br: () => ({ type: 'html', value: '<br />' }),
         pre: handlePreElement,
-        ...(options.llmsOnly && fillHandlers(options.llmsOnly)),
       },
     });
   }
@@ -194,7 +177,6 @@ export class PluginRegistry {
     options: MarkdownConversionOptions
   ): void {
     const stringifyOptions = options.remarkStringify ?? {};
-    processor.use(remarkKeptJsx as never);
     processor.use(remarkStringify, stringifyOptions);
   }
 

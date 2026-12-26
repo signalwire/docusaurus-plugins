@@ -8,69 +8,89 @@ import path from 'node:path';
 
 import fs from 'fs-extra';
 
-import { CacheManager } from '../cache/cache';
-import { getConfig } from '../config';
-import { addTranslatedSources } from '../discovery/translated-sources';
-import { orchestrateProcessing } from '../orchestrator';
-import { createTestSite } from './source-test-site';
+import llmsTxtPlugin, { withLlmsTags } from '..';
+import {
+  contentPlugin,
+  createTestSite,
+  pluginRoute,
+  siteConfig,
+} from './source-test-site';
 
 import type { TestSite } from './source-test-site';
-import type { CacheSchema, PluginOptions, ProcessingResult } from '../types';
-import type { LoadedPlugin, RouteConfig } from '@docusaurus/types';
+import type {
+  ExportedPage,
+  MarkdownOptions,
+  MdastRoot,
+  PluginOptions,
+} from '../types';
+import type { LoadContext, LoadedPlugin } from '@docusaurus/types';
+
+const DOCS = 'docusaurus-plugin-content-docs';
+const BLOG = 'docusaurus-plugin-content-blog';
+const PAGES = 'docusaurus-plugin-content-pages';
 
 const html = (title: string, text: string): string =>
   `<html><head><title>${title}</title><meta name="description" content="${title} description"></head><body><article class="markdown"><h1>${title}</h1><p>${text}</p></article></body></html>`;
 
-interface Page {
-  readonly plugin: string;
-  readonly source?: string;
-  readonly content?: string;
-}
-
-const PAGES: Readonly<Record<string, Page>> = {
+/** The routes of the site, with their source file and its content. */
+const ROUTES: Readonly<
+  Record<string, { plugin: string; source?: string; content?: string }>
+> = {
   '/docs/intro': {
-    plugin: 'docusaurus-plugin-content-docs',
+    plugin: DOCS,
     source: 'docs/intro.mdx',
     content:
       'import Part from "./_part.mdx";\n\nFrom source. [Other](./other.mdx)\n\n<Part />\n',
   },
   '/docs/other': {
-    plugin: 'docusaurus-plugin-content-docs',
+    plugin: DOCS,
     source: 'docs/other.mdx',
     content: 'Other source.\n\n<Widget />\n',
   },
   '/docs/1.0/intro': {
-    plugin: 'docusaurus-plugin-content-docs',
+    plugin: DOCS,
     source: 'versioned_docs/version-1.0/intro.mdx',
     content: 'Version one.\n',
   },
-  '/docs/tags': { plugin: 'docusaurus-plugin-content-docs' },
+  '/docs/tags': { plugin: DOCS },
   '/blog/post': {
-    plugin: 'docusaurus-plugin-content-blog',
+    plugin: BLOG,
     source: 'blog/2024-01-01-post.md',
     content: 'Post source.\n',
   },
-  '/blog': { plugin: 'docusaurus-plugin-content-blog' },
+  '/blog': { plugin: BLOG },
   '/about': {
-    plugin: 'docusaurus-plugin-content-pages',
+    plugin: PAGES,
     source: 'src/pages/about.md',
     content: '# About\n\nAbout source.\n',
   },
   '/app': {
-    plugin: 'docusaurus-plugin-content-pages',
+    plugin: PAGES,
     source: 'src/pages/app.tsx',
     content: 'export default () => null;\n',
   },
 };
 
-describe('source processing of a whole site', () => {
+interface SiteOptions {
+  readonly markdown?: Parameters<typeof siteConfig>[0];
+  /** Options of the docs plugin */
+  readonly docs?: Readonly<Record<string, unknown>>;
+  /** Source files by route, instead of those in ROUTES */
+  readonly sources?: Readonly<Record<string, string>>;
+}
+
+describe('plugin', () => {
   let site: TestSite;
+  let warn: jest.SpyInstance;
 
   beforeEach(async () => {
     site = await createTestSite();
+    warn = jest.spyOn(console, 'warn').mockImplementation();
+    jest.spyOn(console, 'log').mockImplementation();
+    jest.spyOn(console, 'error').mockImplementation();
     await site.write('docs/_part.mdx', 'Partial one.\n');
     await Promise.all(
-      Object.entries(PAGES).map(async ([route, page]) => {
+      Object.entries(ROUTES).map(async ([route, page]) => {
         await site.write(
           `build${route}/index.html`,
           html(route.slice(1), 'From HTML.')
@@ -81,334 +101,327 @@ describe('source processing of a whole site', () => {
       })
     );
   });
-  afterEach(() => site.remove());
+  afterEach(async () => {
+    jest.restoreAllMocks();
+    await site.remove();
+  });
 
-  async function build(
-    markdown: PluginOptions['markdown'],
-    options: {
-      llmsTxt?: PluginOptions['llmsTxt'];
-      without?: string;
-      pages?: typeof PAGES;
-      plugins?: readonly LoadedPlugin[];
-    } = {}
-  ): Promise<ProcessingResult> {
-    const config = getConfig({
-      markdown: { includeBlog: true, includePages: true, ...markdown },
-      llmsTxt: options.llmsTxt ?? {},
-    });
-    const routes = Object.entries(options.pages ?? PAGES)
-      .filter(([route]) => route !== options.without)
-      .map(
-        ([route, page]) =>
-          ({
-            path: route,
-            component: 'x',
-            exact: true,
-            plugin: { name: page.plugin, id: 'default' },
-            ...(page.source
-              ? { metadata: { sourceFilePath: page.source } }
-              : {}),
-          }) as RouteConfig
-      );
-    const siteConfig = { url: 'https://example.com', baseUrl: '/' };
-    const generatedFilesDir = path.join(site.siteDir, '.docusaurus');
-    const cachedRoutes = addTranslatedSources(
-      new CacheManager(
-        site.siteDir,
-        generatedFilesDir,
-        config,
-        site.logger,
-        site.outDir,
-        siteConfig
-      ).createCachedRouteInfo(routes),
-      options.plugins ?? [],
-      site.siteDir,
-      path.join(site.siteDir, 'i18n/fr')
-    );
-    return orchestrateProcessing(
-      routes,
+  const createPlugin = (
+    options: Partial<PluginOptions>,
+    { markdown }: SiteOptions = {}
+  ) =>
+    llmsTxtPlugin(
       {
         siteDir: site.siteDir,
-        generatedFilesDir,
-        config,
-        siteConfig,
+        generatedFilesDir: path.join(site.siteDir, '.docusaurus'),
         outDir: site.outDir,
-        logger: site.logger,
-        contentSelectors: [],
-        relativePaths: true,
-      },
-      cachedRoutes
+        siteConfig: siteConfig(markdown),
+      } as unknown as LoadContext,
+      options
     );
+
+  /** Run the plugin as Docusaurus does after it built the site. */
+  async function build(
+    options: Partial<PluginOptions> = {},
+    siteOptions: SiteOptions = {}
+  ): Promise<void> {
+    const plugins: LoadedPlugin[] = [
+      contentPlugin(DOCS, 'docs', siteOptions.docs, {
+        loadedVersions: [
+          ['docs', `${DOCS}/current`],
+          ['versioned_docs/version-1.0', `${DOCS}/version-1.0`],
+        ].map(([contentPath = '', localized = '']) => ({
+          contentPath: path.join(site.siteDir, contentPath),
+          contentPathLocalized: path.join(site.siteDir, 'i18n/fr', localized),
+          docs: [],
+        })),
+      }),
+      contentPlugin(BLOG, 'blog'),
+      contentPlugin(PAGES, 'src/pages'),
+    ];
+    await createPlugin(options, siteOptions).postBuild?.({
+      outDir: site.outDir,
+      siteDir: site.siteDir,
+      generatedFilesDir: path.join(site.siteDir, '.docusaurus'),
+      localizationDir: path.join(site.siteDir, 'i18n/fr'),
+      siteConfig: siteConfig(siteOptions.markdown),
+      routes: Object.entries(ROUTES).map(([route, { plugin, source }]) =>
+        pluginRoute(
+          {
+            path: route,
+            sourceFilePath: siteOptions.sources?.[route] ?? source,
+          },
+          plugin
+        )
+      ),
+      plugins,
+    } as never);
   }
-
-  const output = (route: string): Promise<string> =>
-    fs.readFile(path.join(site.outDir, `${route}.md`), 'utf8');
-  const cache = (): Promise<CacheSchema> =>
-    fs.readJson(
-      path.join(
-        site.siteDir,
-        '.docusaurus/docusaurus-plugin-llms-txt/cache.json'
-      )
+  const buildMarkdown = (
+    markdown: MarkdownOptions,
+    siteOptions?: SiteOptions
+  ): Promise<void> =>
+    build(
+      { markdown: { includeBlog: true, includePages: true, ...markdown } },
+      siteOptions
     );
-  /** Overwrite an output file to see whether a build regenerates it. */
-  const mark = (route: string): Promise<void> =>
-    site.write(`build${route}.md`, 'STALE');
 
-  it("does not touch the source in 'html' mode", async () => {
-    const { docs } = await build({});
-    expect(docs.map((doc) => doc.processingBackend)).toEqual(
-      Object.keys(PAGES).map(() => 'html')
-    );
-    await expect(output('/docs/intro')).resolves.toContain('From HTML.');
-    expect(site.logger.report).not.toHaveBeenCalled();
-  });
+  const read = (file: string): Promise<string> =>
+    fs.readFile(path.join(site.outDir, file), 'utf8');
+  const exists = (file: string): Promise<boolean> =>
+    fs.pathExists(path.join(site.outDir, file));
+  const warnings = (): string[] =>
+    warn.mock.calls
+      .map(([message]) => String(message))
+      .filter((message) => !message.includes('routes by current config'));
 
-  it('maps docs, versioned docs, blog posts and pages to their source', async () => {
-    const { docs } = await build({ contentSource: 'source' });
-    expect(
-      Object.fromEntries(
-        docs.map((doc) => [doc.routePath, doc.processingBackend])
-      )
-    ).toEqual({
-      '/docs/intro': 'source',
-      '/docs/other': 'source',
-      '/docs/1.0/intro': 'source',
-      '/docs/tags': 'html',
-      '/blog/post': 'source',
-      '/blog': 'html',
-      '/about': 'source',
-      '/app': 'html',
-    });
-    await expect(output('/docs/intro')).resolves.toBe(
+  it('exports pages from their Markdown file and all others from HTML', async () => {
+    await buildMarkdown({});
+    await expect(read('docs/intro.md')).resolves.toBe(
       '# intro\n\nFrom source. [Other](/docs/other.md)\n\nPartial one.\n'
     );
-    await expect(output('/docs/other')).resolves.toBe(
-      '# other\n\nOther source.\n\n<Widget />\n'
-    );
-    await expect(output('/docs/1.0/intro')).resolves.toContain('Version one.');
-    await expect(output('/blog/post')).resolves.toContain('Post source.');
-    await expect(output('/about')).resolves.toBe('# About\n\nAbout source.\n');
-    await expect(output('/docs/tags')).resolves.toContain('From HTML.');
+    await expect(read('docs/1.0/intro.md')).resolves.toContain('Version one.');
+    await expect(read('blog/post.md')).resolves.toContain('Post source.');
+    await expect(read('about.md')).resolves.toBe('# About\n\nAbout source.\n');
+    await expect(
+      Promise.all(['docs/tags.md', 'blog.md', 'app.md'].map(read))
+    ).resolves.toEqual(Array(3).fill(expect.stringContaining('From HTML.')));
   });
 
-  it('links to pages that are not processed without an extension', async () => {
-    await build({
-      contentSource: 'source',
-      includeBlog: false,
-      excludeRoutes: ['/docs/other'],
-    });
-    await expect(output('/docs/intro')).resolves.toContain(
+  it('links to pages that are not exported without an extension', async () => {
+    await buildMarkdown({ excludeRoutes: ['/docs/other'] });
+    await expect(read('docs/intro.md')).resolves.toContain(
       '[Other](/docs/other)'
     );
   });
 
-  it('honors contentSource in route rules', async () => {
-    await build({
-      contentSource: 'source',
-      routeRules: [{ route: '/docs/intro', contentSource: 'html' }],
-    });
-    await expect(output('/docs/intro')).resolves.toContain('From HTML.');
-    await expect(output('/about')).resolves.toContain('About source.');
-  });
-
-  it('calls renderPage for routes without a Markdown source', async () => {
-    const seen: [string, string | undefined][] = [];
-    await build({
-      contentSource: 'source',
-      source: {
-        renderPage: (ctx) => {
-          seen.push([
-            ctx.routePath,
-            ctx.sourcePath && path.relative(site.siteDir, ctx.sourcePath),
-          ]);
-          return ctx.routePath === '/docs/tags' ? 'All the tags.' : undefined;
-        },
+  it('calls renderPage for every page', async () => {
+    const seen: Record<string, string | undefined> = {};
+    await buildMarkdown({
+      renderPage: ({ routePath, sourcePath }) => {
+        seen[routePath] = sourcePath && path.relative(site.siteDir, sourcePath);
+        return routePath === '/docs/tags' ? 'All the tags.' : undefined;
       },
     });
-    expect(Object.fromEntries(seen)).toMatchObject({
+    expect(seen).toMatchObject({
       '/docs/tags': undefined,
       '/blog': undefined,
       '/app': 'src/pages/app.tsx',
       '/docs/intro': 'docs/intro.mdx',
     });
-    await expect(output('/docs/tags')).resolves.toBe(
+    await expect(read('docs/tags.md')).resolves.toBe(
       '# docs/tags\n\nAll the tags.\n'
     );
-    await expect(output('/blog')).resolves.toContain('From HTML.');
+    await expect(read('blog.md')).resolves.toContain('From HTML.');
   });
 
-  const strict = {
-    contentSource: 'source',
-    source: { unknownComponents: 'fallback' },
-  } as const;
-
-  it('reports fallbacks by reason, also when they come from the cache', async () => {
-    const expected = expect.stringMatching(
-      /4 from source, 1 fell back to HTML, 3 without a Markdown source\. Reasons:\n- component <Widget>: 1 \(\/docs\/other\)$/
-    );
-    await build(strict);
-    expect(site.logger.report).toHaveBeenCalledWith('log', expected);
-    site.logger.report.mockClear();
-    await build(strict);
-    expect(site.logger.report).toHaveBeenCalledWith('log', expected);
-  });
-
-  it('honors onSourceFallback', async () => {
-    await build({ ...strict, onSourceFallback: 'ignore' });
-    expect(site.logger.report).not.toHaveBeenCalled();
-
-    site.logger.report.mockImplementation((severity, message) => {
-      if (severity === 'throw') {
-        throw new Error(message);
-      }
-    });
-    await expect(
-      build({ ...strict, onSourceFallback: 'throw' })
-    ).rejects.toThrow('component <Widget>');
-    await expect(
-      build({
-        contentSource: 'source',
-        onSourceFallback: 'throw',
-      })
-    ).resolves.toMatchObject({ processedCount: 8 });
-  });
-
-  describe('cache', () => {
-    const options = { contentSource: 'source' } as const;
-
-    it('reuses unchanged pages although their HTML changed', async () => {
-      await build(options);
-      await mark('/docs/intro');
-      await site.write('build/docs/intro/index.html', html('x', 'New hash.'));
-      await build(options);
-      await expect(output('/docs/intro')).resolves.toBe('STALE');
-    });
-
-    it('regenerates a page when its source or a partial changes', async () => {
-      await build(options);
-      expect(
-        (await cache()).routes.find((route) => route.path === '/docs/intro')
-          ?.sourceDependencies
-      ).toEqual(['docs/_part.mdx']);
-
-      await Promise.all(['/docs/intro', '/about'].map(mark));
-      await site.write('docs/_part.mdx', 'Partial two.\n');
-      await build(options);
-      await expect(output('/docs/intro')).resolves.toContain('Partial two.');
-      await expect(output('/about')).resolves.toBe('STALE');
-
-      await site.write('src/pages/about.md', '# About\n\nEdited.\n');
-      await build(options);
-      await expect(output('/about')).resolves.toContain('Edited.');
-    });
-
-    it('regenerates everything when cacheKey or the set of routes changes', async () => {
-      await build({ ...options, source: { cacheKey: '1' } });
-      await mark('/about');
-      await build({ ...options, source: { cacheKey: '1' } });
-      await expect(output('/about')).resolves.toBe('STALE');
-      await build({ ...options, source: { cacheKey: '2' } });
-      await expect(output('/about')).resolves.toContain('About source.');
-
-      await mark('/about');
-      await build(
-        { ...options, source: { cacheKey: '2' } },
-        { without: '/docs/tags' }
+  describe('components without a rule', () => {
+    it('are listed in one warning with their pages', async () => {
+      await site.write('src/pages/about.md', '<Widget />\n\n<Chart />\n');
+      await buildMarkdown({});
+      expect(warnings()).toHaveLength(1);
+      expect(warnings()[0]).toContain('- <Widget> on /about, /docs/other\n');
+      expect(warnings()[0]).toContain('- <Chart> on /about\n');
+      await expect(read('docs/other.md')).resolves.toBe(
+        '# other\n\nOther source.\n\n<Widget />\n'
       );
-      await expect(output('/about')).resolves.toContain('About source.');
     });
 
-    it.each(['html', 'source'] as const)(
-      'keeps llms-full.txt complete on a cached build without files (%s)',
-      async (contentSource) => {
-        const llmsTxt = { enableLlmsFullTxt: true, includePages: true };
-        const read = (): Promise<string> =>
-          fs.readFile(path.join(site.outDir, 'llms-full.txt'), 'utf8');
-        await build({ contentSource, enableFiles: false }, { llmsTxt });
-        const first = await read();
-        await build({ contentSource, enableFiles: false }, { llmsTxt });
-        await expect(read()).resolves.toBe(first);
-        expect(first).toContain(
-          contentSource === 'html' ? 'From HTML.' : 'About source.'
-        );
-      }
-    );
+    it("fail the build with 'throw'", async () => {
+      await expect(
+        buildMarkdown({ unknownComponents: 'throw' })
+      ).rejects.toThrow('- <Widget> on /docs/other');
+    });
   });
 
-  it.each(['html', 'source'] as const)(
-    'forgets output of an earlier build with other options (%s)',
-    async (contentSource) => {
-      const written = async (): Promise<number> =>
-        (await cache()).routes.filter((route) => route.markdownFile).length;
-      await build({ contentSource });
-      await expect(written()).resolves.toBe(8);
-      // The copy button offers Markdown for every route with a markdownFile.
-      await build({ contentSource, enableFiles: false });
-      await expect(written()).resolves.toBe(0);
-    }
-  );
+  describe('a page that fails', () => {
+    const failing: MarkdownOptions = {
+      components: {
+        Widget: () => {
+          throw new Error('boom');
+        },
+      },
+    };
 
-  it('forgets output of a page that can no longer be processed', async () => {
-    await build({});
-    await fs.remove(path.join(site.outDir, 'about/index.html'));
-    await build({});
-    expect(
-      (await cache()).routes.find((route) => route.path === '/about')
-    ).not.toHaveProperty('markdownFile');
+    it('is reported, and not exported in another way', async () => {
+      await build({ markdown: failing, ui: { copyPageContent: true } });
+      expect(warnings()).toEqual([
+        expect.stringMatching(/"\/docs\/other".*component <Widget>: boom/),
+      ]);
+      await expect(exists('docs/other.md')).resolves.toBe(false);
+      await expect(exists('docs/intro.md')).resolves.toBe(true);
+      const [data = ''] = await fs.readdir(
+        path.join(site.outDir, 'assets/llms-txt')
+      );
+      expect(JSON.parse(await read(`assets/llms-txt/${data}`))).toMatchObject({
+        '/docs/intro': { hasMarkdown: true },
+        '/docs/other': { hasMarkdown: false },
+      });
+    });
+
+    it('fails the build with onRouteError', async () => {
+      await expect(
+        build({ markdown: failing, onRouteError: 'throw' })
+      ).rejects.toThrow(/"\/docs\/other".*component <Widget>: boom/);
+    });
+  });
+
+  it('uses the options of the plugin instance that owns the page', async () => {
+    const shout =
+      () =>
+      ({ children }: MdastRoot): void => {
+        const [first] = children.filter(({ type }) => type === 'paragraph');
+        first?.children?.push({ type: 'text', value: ' SHOUT' });
+      };
+    const text = 'Text.\n\n:::release\n\nNew.\n\n:::\n';
+    await site.write('docs/intro.mdx', text);
+    await site.write('src/pages/about.md', text);
+    await buildMarkdown(
+      {},
+      {
+        docs: {
+          admonitions: { keywords: ['release'], extendDefaults: true },
+          remarkPlugins: [shout],
+        },
+      }
+    );
+    await expect(read('docs/intro.md')).resolves.toBe(
+      '# intro\n\nText. SHOUT\n\n> **Release:** New.\n'
+    );
+    await expect(read('about.md')).resolves.toBe(
+      '# about\n\nText.\n\n:::release\n\nNew.\n\n:::\n'
+    );
   });
 
   it('resolves links between translated and untranslated files', async () => {
-    const translations = 'i18n/fr/docusaurus-plugin-content-docs/current';
-    await site.write('docs/intro.mdx', '[x](./guide.mdx)\n');
-    await site.write(`${translations}/guide.mdx`, '[y](./intro.mdx)\n');
-    const guide = {
-      plugin: 'docusaurus-plugin-content-docs',
-      source: `${translations}/guide.mdx`,
-    };
-    await build(
-      { contentSource: 'source' },
-      {
-        pages: { ...PAGES, '/docs/other': guide },
-        plugins: [
-          {
-            name: 'docusaurus-plugin-content-docs',
-            content: {
-              loadedVersions: [
-                {
-                  contentPath: path.join(site.siteDir, 'docs'),
-                  contentPathLocalized: path.join(site.siteDir, translations),
-                },
-              ],
-            },
-          } as unknown as LoadedPlugin,
-        ],
-      }
-    );
-    await expect(output('/docs/intro')).resolves.toContain(
+    const guide = `i18n/fr/${DOCS}/current/guide.mdx`;
+    await site.write('docs/intro.mdx', '[x](guide.mdx)\n');
+    await site.write(guide, '[y](/intro.mdx)\n');
+    await buildMarkdown({}, { sources: { '/docs/other': guide } });
+    await expect(read('docs/intro.md')).resolves.toContain(
       '[x](/docs/other.md)'
     );
-    await expect(output('/docs/other')).resolves.toContain(
+    await expect(read('docs/other.md')).resolves.toContain(
       '[y](/docs/intro.md)'
     );
   });
 
-  it('copies source Markdown into llms-full.txt without rewriting it', async () => {
+  it('copies pages into llms-full.txt without rewriting them', async () => {
     await site.write(
       'src/pages/about.md',
       '# About\n\nA snake_case and [optional].\n\n## Part\n\n| A |\n| - |\n| b_c |\n'
     );
-    await build(
-      { contentSource: 'source' },
-      { llmsTxt: { enableLlmsFullTxt: true, includePages: true } }
-    );
-    const full = await fs.readFile(
-      path.join(site.outDir, 'llms-full.txt'),
-      'utf8'
-    );
+    await build({
+      markdown: { includePages: true, enableFiles: false },
+      llmsTxt: { enableLlmsFullTxt: true, includePages: true },
+    });
+    const full = await read('llms-full.txt');
     expect(full).toContain(
       '# About\n\nA snake_case and [optional].\n\n#### Part\n\n| A   |\n| --- |\n| b_c |\n'
     );
     // One heading for the section, one for the page.
     expect(full.match(/^#+ About$/gm)).toEqual(['## About', '### About']);
+    await expect(exists('about.md')).resolves.toBe(false);
+  });
+
+  it('can write no llms.txt, and runs afterExport when all files are there', async () => {
+    let pages: readonly ExportedPage[] = [];
+    await build({
+      llmsTxt: false,
+      afterExport: async (props) => {
+        ({ pages } = props);
+        await fs.writeFile(
+          path.join(props.outDir, 'llms.txt'),
+          await fs.readFile(props.pages[0]?.markdownPath ?? '', 'utf8')
+        );
+      },
+    });
+    expect(pages[0]).toEqual({
+      routePath: '/docs/intro',
+      title: 'intro',
+      description: 'From source. Other',
+      markdownPath: path.join(site.outDir, 'docs/intro.md'),
+    });
+    await expect(read('llms.txt')).resolves.toContain('From source.');
+  });
+
+  describe('llms-txt command', () => {
+    const run = async (options: Partial<PluginOptions>): Promise<void> => {
+      type Action = (_siteDir: string) => Promise<void>;
+      let action: Action | undefined;
+      const command = (name: string) => {
+        const self = {
+          description: () => self,
+          option: () => self,
+          action: (handler: Action) => {
+            action = name.startsWith('llms-txt ') ? handler : action;
+          },
+        };
+        return self;
+      };
+      createPlugin(options).extendCli?.({ command } as never);
+      await action?.(site.siteDir);
+    };
+
+    it('updates llms.txt and keeps the Markdown of the last build', async () => {
+      await build({ logLevel: 0 });
+      const markdown = await read('docs/intro.md');
+      await fs.remove(path.join(site.outDir, 'llms.txt'));
+      await run({ logLevel: 0 });
+      await expect(read('llms.txt')).resolves.toContain('/docs/intro.md');
+      await expect(read('docs/intro.md')).resolves.toBe(markdown);
+      await expect(read('docs/tags.md')).resolves.toContain('From HTML.');
+    });
+
+    it('says when only a build can apply a change', async () => {
+      await build({ markdown: { components: { Widget: 'remove' } } });
+      warn.mockClear();
+      await run({ markdown: { components: { Widget: 'unwrap' } } });
+      expect(warnings()).toContainEqual(
+        expect.stringContaining('Run "docusaurus build" to update it')
+      );
+    });
+  });
+
+  it('fails when a tag got into the built site', async () => {
+    await site.write(
+      'build/app/index.html',
+      html('App', 'Text. <llms-only>x</llms-only>')
+    );
+    await expect(buildMarkdown({})).rejects.toThrow(
+      /^\/app uses <llms-only>[\s\S]*markdown: withLlmsTags\(/
+    );
+  });
+
+  describe('before the site is compiled', () => {
+    const check = (
+      content: string,
+      markdown: SiteOptions['markdown'] = {}
+    ): Promise<unknown> =>
+      site.write('docs/intro.mdx', content).then(() =>
+        createPlugin({}, { markdown }).allContentLoaded?.({
+          allContent: {
+            [DOCS]: {
+              default: {
+                loadedVersions: [
+                  { docs: [{ source: '@site/docs/intro.mdx' }] },
+                ],
+              },
+            },
+          },
+        } as never)
+      );
+
+    it('fails for a tag that nothing handles, and says what to add', async () => {
+      await expect(check('A <llms-only>b</llms-only>')).rejects.toThrow(
+        /docs\/intro\.mdx[\s\S]*markdown: withLlmsTags\(/
+      );
+      await expect(check('`<llms-only>`')).resolves.toBeUndefined();
+      await expect(
+        check('A <llms-only>b</llms-only>', {
+          markdown: withLlmsTags({}),
+        })
+      ).resolves.toBeUndefined();
+    });
   });
 });

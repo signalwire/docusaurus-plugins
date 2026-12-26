@@ -14,10 +14,10 @@ import {
   CACHE_SCHEMA_VERSION,
   TEMP_FILE_PREFIX,
   JSON_INDENT,
-} from '../constants';
-import { createCacheError, getErrorCause } from '../errors';
+} from '../constants.js';
+import { createCacheError, getErrorCause } from '../errors/index.js';
 
-import type { CacheSchema } from '../types';
+import type { CacheSchema } from '../types/index.js';
 
 /**
  * Validate that loaded data matches CacheSchema structure
@@ -27,11 +27,9 @@ function validateCacheSchema(data: unknown): data is CacheSchema {
     typeof data === 'object' &&
     data !== null &&
     'schemaVersion' in data &&
-    'pluginVersion' in data &&
     'configHash' in data &&
     'routes' in data &&
     data.schemaVersion === CACHE_SCHEMA_VERSION &&
-    typeof data.pluginVersion === 'string' &&
     typeof data.configHash === 'string' &&
     Array.isArray(data.routes) &&
     data.routes.every(
@@ -47,7 +45,6 @@ function validateCacheSchema(data: unknown): data is CacheSchema {
 function createEmptyCache(): CacheSchema {
   return {
     schemaVersion: CACHE_SCHEMA_VERSION,
-    pluginVersion: '',
     configHash: '',
     routes: [],
   };

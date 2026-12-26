@@ -24,27 +24,26 @@ export type {
   PluginConfigError,
   PluginValidationError,
   PluginInput,
-} from './public';
+} from './public.js';
 
 export type {
+  AfterExport,
   ComponentHandler,
   ComponentHandlerResult,
   ComponentRule,
-  ContentSource,
+  ExportedPage,
   MdastNode,
   MdastRoot,
   MdxJsxElement,
-  OnSourceFallback,
   RenderPage,
   RenderPageResult,
   SourceContext,
-  SourceOptions,
   SourceParseOptions,
   TransformOutput,
   UnknownComponentsPolicy,
-} from './source';
+} from './source.js';
 
-export { isPluginError, pluginOptionsSchema } from './public';
+export { isPluginError, pluginOptionsSchema } from './public.js';
 
 // ============================================================================
 // CONSOLIDATED CORE TYPES
@@ -64,16 +63,15 @@ export type {
   // Processing configuration
   ProcessingConfig,
   SiteConfig,
-  SiteMarkdownConfig,
+  SiteBuild,
   ProcessingResult,
 
   // Transformation
   RehypeLinksOptions,
   MarkdownConversionOptions,
-  ConversionResult,
   TitleExtractor,
   ValidationResult,
-} from './core';
+} from './core.js';
 
 // ============================================================================
 // ERROR TYPES
@@ -85,4 +83,4 @@ export {
   createCacheError,
   createFileError,
   createValidationError,
-} from '../errors';
+} from '../errors/index.js';

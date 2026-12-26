@@ -5,7 +5,7 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-import type { CachedRouteInfo } from '../types';
+import type { CachedRouteInfo } from '../types/index.js';
 import type { RouteConfig } from '@docusaurus/types';
 
 /**

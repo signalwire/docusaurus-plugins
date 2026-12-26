@@ -5,9 +5,9 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-import { cachedRoutesToRouteConfigs } from '../discovery/route-converter';
+import { cachedRoutesToRouteConfigs } from '../discovery/route-converter.js';
 
-import type { CacheSchema, Logger } from '../types';
+import type { CacheSchema, Logger } from '../types/index.js';
 import type { RouteConfig } from '@docusaurus/types';
 
 /**

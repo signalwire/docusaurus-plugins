@@ -4,12 +4,13 @@
  * This source code is licensed under the MIT license found in the
  * LICENSE file in the root directory of this source tree.
  */
+import fs from 'fs-extra';
 import { visit } from 'unist-util-visit';
 
 import { cachedRoute, createTestSite } from './source-test-site';
 
 import type { PageOptions, TestSite } from './source-test-site';
-import type { MdastNode, SourceContext, SourceOptions } from '../types';
+import type { MarkdownOptions, MdastNode, SourceContext } from '../types';
 
 describe('Markdown from source', () => {
   let site: TestSite;
@@ -22,17 +23,31 @@ describe('Markdown from source', () => {
   /** The page without its title. */
   const body = async (source: string, options?: PageOptions): Promise<string> =>
     (await site.render(source, options)).replace(/^# Source title\n\n?/, '');
-  const withSource = (source: SourceOptions): PageOptions => ({ source });
-  /** Why the page is not generated when nothing may stay unresolved. */
-  const reasons = async (
+  const withOptions = (markdown: MarkdownOptions): PageOptions => ({
+    markdown,
+  });
+  /** What the build warns about as having no Markdown form. */
+  const unhandled = async (
     source: string,
     options?: PageOptions
   ): Promise<readonly string[]> => {
-    const result = await site.run(source, {
-      ...options,
-      source: { unknownComponents: 'fallback', ...options?.source },
-    });
-    return result.kind === 'fallback' ? result.reasons : [];
+    site.logger.warn.mockClear();
+    await site.run(source, options);
+    return site.logger.warn.mock.calls.flatMap(
+      ([message]) => message.match(/(?<=^- ).*(?= on \/docs\/source$)/gm) ?? []
+    );
+  };
+  /** Why the page cannot be exported. */
+  const failure = async (
+    source: string,
+    options?: PageOptions
+  ): Promise<string> => {
+    try {
+      await site.run(source, options);
+    } catch (error) {
+      return (error as Error).message;
+    }
+    return '';
   };
 
   describe('component handlers', () => {
@@ -45,7 +60,7 @@ describe('Markdown from source', () => {
           '<Gone>removed</Gone>',
           '<Default>default</Default>',
         ].join('\n\n'),
-        withSource({
+        withOptions({
           unknownComponents: 'unwrap',
           components: {
             Nodes: async (node, ctx) => [
@@ -71,7 +86,7 @@ describe('Markdown from source', () => {
     });
 
     it('works inline, in headings and in table cells', async () => {
-      const components: SourceOptions['components'] = {
+      const components: MarkdownOptions['components'] = {
         Badge: async (node, ctx) => [
           { type: 'strong', children: await ctx.children(node) },
         ],
@@ -90,7 +105,7 @@ describe('Markdown from source', () => {
             '| - | - |',
             '| <Badge>new</Badge> | <Multi /> |',
           ].join('\n'),
-          withSource({ components })
+          withOptions({ components })
         )
       ).resolves.toBe(
         [
@@ -110,7 +125,7 @@ describe('Markdown from source', () => {
       await expect(
         body(
           '<Wrap>\n  Kept.\n\n  <Drop>Dropped.</Drop>\n</Wrap>',
-          withSource({ components: { Wrap: 'unwrap', Drop: 'remove' } })
+          withOptions({ components: { Wrap: 'unwrap', Drop: 'remove' } })
         )
       ).resolves.toBe('Kept.\n');
     });
@@ -119,11 +134,11 @@ describe('Markdown from source', () => {
       await expect(
         body(
           '<Tabs.Item>x</Tabs.Item>',
-          withSource({ components: { 'Tabs.Item': 'unwrap' } })
+          withOptions({ components: { 'Tabs.Item': 'unwrap' } })
         )
       ).resolves.toBe('x\n');
-      await expect(reasons('<constructor />')).resolves.toEqual([
-        'component <constructor>',
+      await expect(unhandled('<constructor />')).resolves.toEqual([
+        '<constructor>',
       ]);
     });
 
@@ -131,7 +146,7 @@ describe('Markdown from source', () => {
       await expect(
         body(
           'a <kbd>b</kbd>\n\n:::note[Title]\nText\n:::',
-          withSource({
+          withOptions({
             components: {
               kbd: 'unwrap',
               Admonition: (node, ctx) =>
@@ -146,7 +161,7 @@ describe('Markdown from source', () => {
       let seen: SourceContext | undefined;
       await site.run('<Probe />', {
         frontMatter: { title: 'T', description: 'D', api: 'x' },
-        source: {
+        markdown: {
           components: {
             Probe: (_node, ctx) => {
               seen = ctx;
@@ -160,7 +175,7 @@ describe('Markdown from source', () => {
         routePath: '/docs/source',
         siteDir: site.siteDir,
         frontMatter: { title: 'T', description: 'D', api: 'x' },
-        content: '<Probe />',
+        content: expect.stringMatching(/^\s*<Probe \/>$/),
         title: 'T',
         description: 'D',
         logger: site.logger,
@@ -171,7 +186,7 @@ describe('Markdown from source', () => {
       await expect(
         body(
           '<Probe><Inner>a_b</Inner></Probe>',
-          withSource({
+          withOptions({
             components: {
               Inner: 'unwrap',
               Probe: async (node, ctx) => {
@@ -194,27 +209,28 @@ describe('Markdown from source', () => {
     });
 
     it('processes components inside returned nodes, not endlessly', async () => {
-      const components: SourceOptions['components'] = {
+      const components: MarkdownOptions['components'] = {
         Outer: (node) => node.children,
         Inner: () => 'inner',
         Loop: (_node, ctx) => ctx.parse('<Loop />'),
         Same: (node) => node,
       };
       await expect(
-        body('<Outer><Inner /></Outer>', withSource({ components }))
+        body('<Outer><Inner /></Outer>', withOptions({ components }))
       ).resolves.toBe('inner\n');
-      const [loop] = await reasons('<Loop />', withSource({ components }));
-      expect(loop).toContain('nested too deeply');
       await expect(
-        reasons('<Same />', withSource({ components }))
-      ).resolves.toEqual(['component <Same>']);
+        failure('<Loop />', withOptions({ components }))
+      ).resolves.toContain('nested too deeply');
+      await expect(
+        body('<Same a="b" />', withOptions({ components }))
+      ).resolves.toBe('<Same a="b" />\n');
     });
 
-    it('falls back with the component name when a handler throws', async () => {
+    it('names the component when a handler throws', async () => {
       await expect(
-        reasons(
+        failure(
           '<Bad />',
-          withSource({
+          withOptions({
             components: {
               Bad: () => {
                 throw new Error('boom');
@@ -222,7 +238,7 @@ describe('Markdown from source', () => {
             },
           })
         )
-      ).resolves.toEqual(['component <Bad>: boom']);
+      ).resolves.toBe('component <Bad>: boom');
     });
   });
 
@@ -230,24 +246,24 @@ describe('Markdown from source', () => {
     it('says which hook returned something it must not return', async () => {
       const wrong = <T>(value: unknown): T => value as T;
       await expect(
-        reasons('<Bad />', withSource({ components: { Bad: () => wrong(5) } }))
-      ).resolves.toEqual([
-        'component <Bad>: a handler must return mdast nodes, a string, null or undefined, not 5',
-      ]);
+        failure('<Bad />', withOptions({ components: { Bad: () => wrong(5) } }))
+      ).resolves.toBe(
+        'component <Bad>: a handler must return mdast nodes, a string, null or undefined, not 5'
+      );
       await expect(
-        reasons('x', withSource({ renderPage: () => wrong(null) }))
-      ).resolves.toEqual([
-        'renderPage: must return a string, an mdast root or undefined',
-      ]);
+        failure('x', withOptions({ renderPage: () => wrong(null) }))
+      ).resolves.toBe(
+        'renderPage: must return a string, an mdast root or undefined'
+      );
       await expect(
-        reasons('x', withSource({ transformOutput: () => wrong(undefined) }))
-      ).resolves.toEqual(['transformOutput: must return a string']);
+        failure('x', withOptions({ transformOutput: () => wrong(undefined) }))
+      ).resolves.toBe('transformOutput: must return a string');
       await expect(
-        reasons(
+        failure(
           'x',
-          withSource({ renderPage: () => Promise.reject(new Error('boom')) })
+          withOptions({ renderPage: () => Promise.reject(new Error('boom')) })
         )
-      ).resolves.toEqual(['renderPage: boom']);
+      ).resolves.toBe('renderPage: boom');
     });
 
     it('names the page while a hook does not settle', async () => {
@@ -257,7 +273,7 @@ describe('Markdown from source', () => {
         const started = new Promise<void>((resolve) => {
           const pending = site.run(
             'x',
-            withSource({
+            withOptions({
               renderPage: () => {
                 resolve();
                 return new Promise<string>((done) => {
@@ -290,7 +306,7 @@ describe('Markdown from source', () => {
           sourceFilePath: `docs/${folder}/a.mdx`,
           routePath: `/docs/${folder}/a`,
           routes: [cachedRoute(`/docs/${folder}/b`)],
-          source: { components: { Shared: () => link } },
+          markdown: { components: { Shared: () => link } },
         });
       await expect(render('one')).resolves.toBe('[B](/docs/one/b.md)\n');
       await expect(render('two')).resolves.toBe('[B](/docs/two/b.md)\n');
@@ -304,7 +320,7 @@ describe('Markdown from source', () => {
     ): Promise<Record<string, unknown> | undefined> => {
       let seen: Record<string, unknown> | undefined;
       await site.run(`${prefix}${jsx}`, {
-        source: {
+        markdown: {
           components: {
             X: (node, ctx) => {
               seen = ctx.attributes(node);
@@ -384,7 +400,7 @@ describe('Markdown from source', () => {
       ['content on one line', '<Badge kind={kind}>new</Badge> and <Icon />.'],
       [
         'blocks',
-        '<Tabs>\n  <Tab label="npm">\n    Text.\n\n    - item\n  </Tab>\n</Tabs>',
+        '<Steps>\n  <Step label="npm">\n    Text.\n\n    - item\n  </Step>\n</Steps>',
       ],
       [
         'a value over several lines',
@@ -415,13 +431,13 @@ describe('Markdown from source', () => {
           ].join('\n'),
           {
             routes: [cachedRoute('/docs/t')],
-            markdown: { relativePaths: false },
-            ...withSource({
+            markdown: {
+              relativePaths: false,
               components: {
                 Key: (node, ctx) => `\`${String(ctx.attributes(node).k)}\``,
                 Drop: 'remove',
               },
-            }),
+            },
           }
         )
       ).resolves.toBe(
@@ -466,7 +482,7 @@ describe('Markdown from source', () => {
     });
 
     it('survives handlers that move it or return their own node', async () => {
-      const components: SourceOptions['components'] = {
+      const components: MarkdownOptions['components'] = {
         Wrap: async (node, ctx) => [
           { type: 'blockquote', children: await ctx.children(node) },
         ],
@@ -475,7 +491,7 @@ describe('Markdown from source', () => {
       await expect(
         body(
           '<Wrap>\n  <Card>{x()} a</Card>\n</Wrap>\n\n<Same a="b" />',
-          withSource({ components })
+          withOptions({ components })
         )
       ).resolves.toBe('> <Card>{x()} a</Card>\n\n<Same a="b" />\n');
     });
@@ -483,88 +499,73 @@ describe('Markdown from source', () => {
     it('keeps partials, links and JSON values it cannot resolve', async () => {
       const markdown = [
         '<Missing a="b" />',
-        '[x](./missing.mdx) ![y](./missing.png)',
+        '![y](./missing.png)',
         '{require("./missing.json").a}',
       ].join('\n\n');
       await expect(
-        body(`import Missing from './_missing.mdx';\n\n${markdown}`)
+        body(`import Missing from 'some-package/missing.mdx';\n\n${markdown}`)
       ).resolves.toBe(`${markdown}\n`);
     });
   });
 
-  describe('unknownComponents and fallbacks', () => {
+  describe('unknownComponents', () => {
     const page =
       'Before.\n\n<Unknown a={x()}>Inside.</Unknown>\n\nValue: {compute()}.';
 
-    it("'fallback' reports every reason once", async () => {
+    it('names every component and expression once', async () => {
       await expect(
-        reasons(`${page}\n\n<Unknown />\n\n<Other />`)
-      ).resolves.toEqual([
-        'component <Unknown>',
-        'expression {compute()}',
-        'component <Other>',
-      ]);
+        unhandled(`${page}\n\n<Unknown />\n\n<Other />`)
+      ).resolves.toEqual(['<Unknown>', '{compute()}', '<Other>']);
+    });
+
+    it("'throw' fails and names the component and the page", async () => {
+      const message = await failure(
+        page,
+        withOptions({ unknownComponents: 'throw' })
+      );
+      expect(message).toContain('- <Unknown> on /docs/source');
+      expect(message).toContain('- {compute()} on /docs/source');
+      await expect(
+        body('Text.', withOptions({ unknownComponents: 'throw' }))
+      ).resolves.toBe('Text.\n');
     });
 
     it("'unwrap' keeps children, 'remove' drops them", async () => {
       await expect(
-        body(page, withSource({ unknownComponents: 'unwrap' }))
+        body(page, withOptions({ unknownComponents: 'unwrap' }))
       ).resolves.toBe('Before.\n\nInside.\n\nValue: .\n');
       await expect(
-        body(page, withSource({ unknownComponents: 'remove' }))
+        body(page, withOptions({ unknownComponents: 'remove' }))
       ).resolves.toBe('Before.\n\nValue: .\n');
     });
 
-    it('falls back on a syntax error', async () => {
-      const [reason] = await reasons('Text.\n\n<Open>');
-      expect(reason).toContain('Expected a closing tag for `<Open>`');
-    });
-
-    it('applies visibility tags in a CommonMark file', async () => {
-      const options = {
-        sourceFilePath: 'docs/source.md',
-        siteConfig: { markdown: { format: 'detect' } },
-      } as const;
-      await expect(
-        body(
-          'A <llms-only>b</llms-only><llms-ignore>c</llms-ignore> {d}.\n\n<llms-ignore>\n\nx\n\n</llms-ignore>\n\n<llms-only>\n\n- *y*\n\n</llms-only>\n\n<llms-only>\nz\n</llms-only>',
-          options
-        )
-      ).resolves.toBe('A b {d}.\n\n- *y*\n\nz\n');
-      await expect(reasons('<llms-ignore>\n\nx', options)).resolves.toEqual([
-        '<llms-ignore> is not closed in the block it was opened in',
-      ]);
-    });
-
-    it('has the tags as unknown components when they are off', async () => {
-      await expect(
-        reasons('<llms-only>a</llms-only>', {
-          markdown: { visibilityTags: false },
-        })
-      ).resolves.toEqual(['component <llms-only>']);
+    it('fails on a syntax error', async () => {
+      await expect(failure('Text.\n\n<Open>')).resolves.toContain(
+        'Expected a closing tag for `<Open>`'
+      );
     });
   });
 
   describe('renderPage', () => {
     it('takes over a page, or leaves it to normal processing', async () => {
-      const source: SourceOptions = {
+      const markdown: MarkdownOptions = {
         renderPage: (ctx) =>
           ctx.frontMatter.api ? `Rendered **{raw}** [t](/docs/t)` : undefined,
       };
       await expect(
-        site.render('<Broken', {
+        site.render('<Broken />', {
           frontMatter: { title: 'API', api: 'eJx' },
           routes: [cachedRoute('/docs/t')],
-          source,
+          markdown,
         })
       ).resolves.toBe('# API\n\nRendered **{raw}** [t](/docs/t.md)\n');
-      await expect(body('Normal.', { source })).resolves.toBe('Normal.\n');
+      await expect(body('Normal.', { markdown })).resolves.toBe('Normal.\n');
     });
 
     it('accepts an mdast root and keeps its H1', async () => {
       await expect(
         site.render('Ignored.', {
-          source: {
+          markdown: {
             renderPage: () => ({
               type: 'root',
               children: [
@@ -583,46 +584,38 @@ describe('Markdown from source', () => {
     it('renders a route without a Markdown source from its HTML metadata', async () => {
       await site.write(
         'build/docs/tags/index.html',
-        '<html><head><title>Tags | Site</title><meta name="description" content="All tags"></head><body><h1>Tags</h1></body></html>'
+        '<html><head><title>Tags | Site</title><meta name="description" content="All tags"></head><body><main><h1>Tags</h1><p>Built.</p></main></body></html>'
       );
       const seen: SourceContext[] = [];
-      const renderPage: SourceOptions['renderPage'] = (ctx) => {
-        seen.push(ctx);
-        return ctx.sourcePath ? undefined : `${ctx.description ?? ''}!`;
+      const read = async (
+        renderPage?: MarkdownOptions['renderPage']
+      ): Promise<string> => {
+        const doc = await site.exportRoute(cachedRoute('/docs/tags'), {
+          contentSelectors: ['main'],
+          ...(renderPage && { renderPage }),
+        });
+        expect(doc).toMatchObject({ title: 'Tags', description: 'All tags' });
+        return fs.readFile(`${site.outDir}/docs/tags.md`, 'utf8');
       };
-      const { createSourceProcessor } =
-        await import('../transformation/source-file-processor');
-      const { getConfig } = await import('../config');
-      const process = (source: SourceOptions) =>
-        createSourceProcessor({
-          config: getConfig({ markdown: { contentSource: 'source', source } }),
-          siteConfig: { baseUrl: '/' },
-          siteDir: site.siteDir,
-          outDir: site.outDir,
-          siteUrl: '',
-          logger: site.logger,
-          routeLookup: new Map(),
-          sourceLookup: new Map(),
-        }).process(cachedRoute('/docs/tags'));
 
-      await expect(process({ renderPage })).resolves.toMatchObject({
-        kind: 'source',
-        doc: { title: 'Tags', description: 'All tags' },
-      });
+      await expect(
+        read((ctx) => {
+          seen.push(ctx);
+          return `${ctx.description ?? ''}!`;
+        })
+      ).resolves.toBe('# Tags\n\nAll tags!\n');
       expect(seen[0]).toMatchObject({
         sourcePath: undefined,
         content: '',
         frontMatter: {},
       });
-      // Not handled, or no hook at all: built HTML, and not a fallback.
-      await expect(process({ renderPage: () => undefined })).resolves.toEqual({
-        kind: 'no-source',
-      });
-      await expect(process({})).resolves.toEqual({ kind: 'no-source' });
+      // Not handled, or no hook at all: the built HTML.
+      await expect(read(() => undefined)).resolves.toBe('# Tags\n\nBuilt.\n');
+      await expect(read()).resolves.toBe('# Tags\n\nBuilt.\n');
     });
   });
 
-  it('runs source.remarkPlugins while JSX and metastrings are present', async () => {
+  it('runs mdxRemarkPlugins while JSX and metastrings are present', async () => {
     const codeTitles = () => (tree: unknown) => {
       visit(tree as never, (node: MdastNode, index, parent: MdastNode) => {
         const title = /title="(?<title>[^"]+)"/.exec(String(node.meta ?? ''))
@@ -642,8 +635,8 @@ describe('Markdown from source', () => {
     await expect(
       body(
         '```js title="a.js" {1}\nx\n```\n\n<Old>text</Old>',
-        withSource({
-          remarkPlugins: [codeTitles as never],
+        withOptions({
+          mdxRemarkPlugins: [codeTitles as never],
           components: { New: 'unwrap' },
         })
       )
@@ -653,7 +646,7 @@ describe('Markdown from source', () => {
   it('runs transformOutput last', async () => {
     await expect(
       site.render('Text.', {
-        source: {
+        markdown: {
           transformOutput: async (markdown, ctx) =>
             `${markdown}\nSource: ${ctx.routePath}\n`,
         },
@@ -669,15 +662,17 @@ describe('Markdown from source', () => {
     };
     await expect(
       site.render('<B>text</B>', {
-        source: { components: { B: 'unwrap' } },
-        markdown: { remarkPlugins: [shout as never] },
+        markdown: {
+          components: { B: 'unwrap' },
+          remarkPlugins: [shout as never],
+        },
       })
     ).resolves.toBe('# SOURCE TITLE\n\nTEXT\n');
   });
 
   describe('partials', () => {
     it('inlines nested partials, props and children', async () => {
-      const result = await site.run(
+      const markdown = await body(
         [
           'import Outer, {toc} from "./_outer.mdx";',
           'import Shared from "@site/snippets/shared.mdx";',
@@ -694,38 +689,26 @@ describe('Markdown from source', () => {
         {
           files: {
             'docs/_outer.mdx':
-              '---\nx: 1\n---\nimport Inner from "../deep/_inner.mdx";\n\n## Hello {props.name}\n\n{props.children}\n\n<Inner n={props.name} />\n',
-            'deep/_inner.mdx': 'Inner {props.n}, [link](./near.mdx).\n',
+              '---\nx: 1\n---\nimport Inner from "./deep/_inner.mdx";\n\n## Hello {props.name}\n\n{props.children}\n\n<Inner n={props.name} />\n',
+            'docs/deep/_inner.mdx': 'Inner {props.n}, [link](./near.mdx).\n',
             'snippets/shared.mdx': 'Shared.\n',
             'other/alias.md': 'Alias {props.missing}.\n',
           },
           routes: [
-            cachedRoute('/deep/near', { sourceFilePath: 'deep/near.mdx' }),
+            cachedRoute('/docs/deep/near', {
+              sourceFilePath: 'docs/deep/near.mdx',
+            }),
           ],
-          source: { aliases: { '@snip': 'other' } },
+          markdown: { aliases: { '@snip': 'other' } },
         }
       );
-      expect(result).toMatchObject({
-        kind: 'source',
-        dependencies: [
-          'deep/_inner.mdx',
-          'docs/_outer.mdx',
-          'other/alias.md',
-          'snippets/shared.mdx',
-        ],
-      });
-      const fs = await import('fs-extra');
-      await expect(
-        fs.readFile(`${site.outDir}/docs/source.md`, 'utf8')
-      ).resolves.toBe(
+      expect(markdown).toBe(
         [
-          '# Source title',
-          '',
           '## Hello World',
           '',
           'Child **text**.',
           '',
-          'Inner World, [link](/deep/near.md).',
+          'Inner World, [link](/docs/deep/near.md).',
           '',
           'Shared.',
           '',
@@ -739,28 +722,18 @@ describe('Markdown from source', () => {
       await expect(
         body(
           'import Note from "./_missing.mdx";\n\n<Note />',
-          withSource({ components: { Note: () => 'ruled' } })
+          withOptions({ components: { Note: () => 'ruled' } })
         )
       ).resolves.toBe('ruled\n');
     });
 
-    it('does not read outside the site directory and the aliases', async () => {
-      const imports = [
-        '../../../etc/hosts.md',
-        '@site/../outside.mdx',
-        'some-package/file.mdx',
-        './_gone.mdx',
-      ];
+    it('fails for a partial that does not exist and keeps one from a package', async () => {
       await expect(
-        reasons(
-          `${imports.map((file, index) => `import P${index} from "${file}";`).join('\n')}\n\n${imports.map((_, index) => `<P${index} />`).join('\n\n')}`
-        )
-      ).resolves.toEqual([
-        'partial "../../../etc/hosts.md" is outside the site directory and the configured aliases',
-        'partial "@site/../outside.mdx" is outside the site directory and the configured aliases',
-        'unresolved partial "some-package/file.mdx"',
-        'partial not found: docs/_gone.mdx',
-      ]);
+        failure('import P from "./_gone.mdx";\n\n<P />')
+      ).resolves.toContain('docs/_gone.mdx');
+      await expect(
+        unhandled('import P from "some-package/file.mdx";\n\n<P />')
+      ).resolves.toEqual(['<P>']);
     });
 
     it('keeps the footnotes of a page and its partials apart', async () => {
@@ -775,15 +748,13 @@ describe('Markdown from source', () => {
     });
 
     it('stops at a partial that includes itself', async () => {
-      const [reason] = await reasons(
-        'import Loop from "./_loop.mdx";\n\n<Loop />',
-        {
+      await expect(
+        failure('import Loop from "./_loop.mdx";\n\n<Loop />', {
           files: {
             'docs/_loop.mdx': 'import Loop from "./_loop.mdx";\n\n<Loop />\n',
           },
-        }
-      );
-      expect(reason).toContain('nested too deeply');
+        })
+      ).resolves.toContain('nested too deeply');
     });
   });
 
@@ -795,7 +766,7 @@ describe('Markdown from source', () => {
     };
 
     it('reaches attributes, spreads, expressions and partials', async () => {
-      const result = await site.run(
+      const markdown = await body(
         [
           'import Part from "./_part.mdx";',
           'import data from "./data/list.json";',
@@ -810,7 +781,7 @@ describe('Markdown from source', () => {
         ].join('\n'),
         {
           files,
-          source: {
+          markdown: {
             components: {
               List: (node, ctx) => {
                 const { items, note } = ctx.attributes(node);
@@ -820,47 +791,18 @@ describe('Markdown from source', () => {
           },
         }
       );
-      expect(result).toMatchObject({
-        kind: 'source',
-        dependencies: ['docs/_part.mdx', 'docs/data/list.json'],
-      });
-      const fs = await import('fs-extra');
-      await expect(
-        fs.readFile(`${site.outDir}/docs/source.md`, 'utf8')
-      ).resolves.toBe(
-        '# Source title\n\nFrom JSON: a, b\n\nFrom JSON: a, b\n\nFrom JSON b\n\nPart: From JSON\n'
+      expect(markdown).toBe(
+        'From JSON: a, b\n\nFrom JSON: a, b\n\nFrom JSON b\n\nPart: From JSON\n'
       );
     });
 
-    it('is only read from the site directory and the aliases', async () => {
-      const read = (file: string): Promise<readonly string[]> =>
-        reasons(
-          `<List {...require("${file}")} />`,
-          withSource({
-            components: {
-              List: (node, ctx) => JSON.stringify(ctx.attributes(node)),
-            },
-          })
-        );
-      await expect(read('../../../etc/secret.json')).resolves.toEqual([
-        'JSON file "../../../etc/secret.json" is outside the site directory and the configured aliases',
-      ]);
-      await expect(read('some-package/data.json')).resolves.toEqual([
-        'unresolved JSON file "some-package/data.json"',
-      ]);
-      await expect(read('./gone.json')).resolves.toEqual([
-        'JSON file not found: docs/gone.json',
-      ]);
-    });
-
     it('does not make other calls static', async () => {
-      const [reason] = await reasons('{require("./code.js")}', {
-        files: { 'docs/code.js': 'module.exports = "ran";' },
-      });
-      expect(reason).toContain('expression');
       await expect(
-        reasons('{load("./data/list.json")}', { files })
-      ).resolves.toHaveLength(1);
+        unhandled(
+          '{require("./code.js").x} {load("./data/list.json")} {require("./gone.json").a}',
+          { files: { ...files, 'docs/code.js': 'exports.x = "ran";' } }
+        )
+      ).resolves.toHaveLength(3);
     });
   });
 
@@ -879,7 +821,7 @@ describe('Markdown from source', () => {
       ).resolves.toBe('`<!-- a -->`\n\n```html\n<!-- b -->\n```\n');
     });
 
-    it('copies fenced code verbatim and reduces the info string', async () => {
+    it('copies fenced code verbatim with its language and title', async () => {
       const code =
         '  indented {braces} <Tag attr={1}>\n\n\\_ & `ticks` ``` \n:::note';
       await expect(
@@ -888,9 +830,9 @@ describe('Markdown from source', () => {
             .split('\n')
             .map((line) => (line ? `  ${line}` : line))
             .join('\n')}\n  \`\`\`\`\n\n</Wrap>`,
-          withSource({ components: { Wrap: 'unwrap' } })
+          withOptions({ components: { Wrap: 'unwrap' } })
         )
-      ).resolves.toBe(`\`\`\`\`tsx\n${code}\n\`\`\`\`\n`);
+      ).resolves.toBe(`\`\`\`\`tsx title="x"\n${code}\n\`\`\`\`\n`);
     });
 
     it('does not turn indentation inside JSX into code', async () => {
@@ -912,7 +854,7 @@ describe('Markdown from source', () => {
             '    </Tab>',
             '</Tabs>',
           ].join('\n'),
-          withSource({ components: { Tabs: 'unwrap', Tab: 'unwrap' } })
+          withOptions({ components: { Tabs: 'unwrap', Tab: 'unwrap' } })
         )
       ).resolves.toBe(
         'Deeply indented text.\n\n- item\n  - nested\n\n```js\nconst a = {\n  b: 1\n};\n```\n'
@@ -946,7 +888,7 @@ describe('Markdown from source', () => {
         body(
           ':::release\n\nText.\n\n:::\n\n:::unknown[x]{a=b}\n\nText.\n\n:::',
           {
-            source: { admonitionKeywords: ['release'] },
+            docs: { admonitions: { keywords: ['release'] } },
           }
         )
       ).resolves.toBe(
@@ -1050,22 +992,6 @@ describe('Markdown from source', () => {
         body('## One {#one}\n\n## Two {/* #two */}\n\n## {#x} not an id')
       ).resolves.toBe('## One\n\n## Two\n\n## {#x} not an id\n');
     });
-
-    it('applies llms-only and llms-ignore', async () => {
-      await expect(
-        body(
-          '<llms-only>For models.</llms-only>\n\n<llms-ignore>For people.</llms-ignore>\n\nA <llms-ignore>x</llms-ignore> b.'
-        )
-      ).resolves.toBe('For models.\n\nA b.\n');
-    });
-
-    it('reports a reference whose definition was removed', async () => {
-      await expect(
-        reasons(
-          '[text][id]\n\n<llms-ignore>\n\n[id]: https://a.b\n\n</llms-ignore>'
-        )
-      ).resolves.toEqual(['unresolved reference "id"']);
-    });
   });
 
   describe('site markdown config', () => {
@@ -1074,7 +1000,6 @@ describe('Markdown from source', () => {
         site.render('A {brace} <b>x</b>', {
           sourceFilePath: 'docs/source.md',
           siteConfig: { markdown: { format: 'detect' } },
-          source: { unknownComponents: 'unwrap' },
         })
       ).resolves.toBe('# Source title\n\nA {brace} <b>x</b>\n');
       await expect(
@@ -1097,10 +1022,19 @@ describe('Markdown from source', () => {
         })
       ).resolves.toBe('# Parsed\n\nA {public}\n');
       // future.v4 turns the compatibility syntaxes off.
-      const [reason] = await reasons('<!-- x -->', {
-        siteConfig: { markdown: { mdx1Compat: { comments: false } } },
-      });
-      expect(reason).toContain('Unexpected character `!`');
+      await expect(
+        failure('<!-- x -->', {
+          siteConfig: {
+            markdown: {
+              mdx1Compat: {
+                comments: false,
+                admonitions: false,
+                headingIds: false,
+              },
+            },
+          },
+        })
+      ).resolves.toContain('Unexpected character `!`');
     });
   });
 
@@ -1154,18 +1088,12 @@ describe('Markdown from source', () => {
         sourceFilePath: 'docs/one.mdx',
         routePath: '/docs/one',
       }),
-      site.run('{a}', {
+      site.render('{a}', {
         sourceFilePath: 'docs/two.mdx',
         routePath: '/docs/two',
       }),
     ]);
     expect(first).toContain('\n1\n');
-    expect(second).toMatchObject({ kind: 'source' });
-    await expect(
-      site.render('{a}', {
-        sourceFilePath: 'docs/two.mdx',
-        routePath: '/docs/two',
-      })
-    ).resolves.toContain('\n{a}\n');
+    expect(second).toContain('\n{a}\n');
   });
 });

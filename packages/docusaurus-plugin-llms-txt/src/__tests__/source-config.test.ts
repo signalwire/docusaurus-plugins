@@ -5,78 +5,38 @@
  * LICENSE file in the root directory of this source tree.
  */
 import { getConfig } from '../config';
-import { resolveContentSource } from '../config/route-rules';
 
-import type { MarkdownOptions } from '../types';
-
-describe('contentSource', () => {
-  const configFor = (
-    markdown: MarkdownOptions,
-    sections?: { route: string }[]
-  ) =>
-    getConfig({
-      markdown,
-      llmsTxt: sections
-        ? { sections: [{ id: 'docs', name: 'Docs', routes: sections }] }
-        : {},
+describe('options for pages with a Markdown source', () => {
+  it('keeps components without a rule by default', () => {
+    expect(getConfig({ markdown: {} }).markdown).toMatchObject({
+      unknownComponents: 'keep',
     });
-
-  it("defaults to 'html' and logs fallbacks", () => {
-    const { markdown } = getConfig({ markdown: {} });
-    expect(markdown).toMatchObject({
-      contentSource: 'html',
-      source: {},
-      onSourceFallback: 'log',
-    });
-    expect(resolveContentSource('/docs/a', getConfig({}))).toBe('html');
-  });
-
-  it('can be overridden per route by the most specific rule that sets it', () => {
-    const config = configFor(
-      {
-        contentSource: 'source',
-        routeRules: [
-          { route: '/docs/**', contentSource: 'html' },
-          { route: '/docs/api/**', contentSource: 'source' },
-          { route: '/docs/api/old/**', contentSelectors: ['main'] },
-        ],
-      },
-      [{ route: '/docs/**' }]
-    );
-    expect(resolveContentSource('/blog/a', config)).toBe('source');
-    expect(resolveContentSource('/docs/a', config)).toBe('html');
-    expect(resolveContentSource('/docs/api/a', config)).toBe('source');
-    expect(resolveContentSource('/docs/api/old/a', config)).toBe('source');
   });
 
   it.each([
-    { contentSource: 'mdx' },
-    { experimentalSourceProcessing: true },
-    { routeRules: [{ route: '/a', contentSource: 'x' }] },
-    { onSourceFallback: 'error' },
-    { source: { components: { X: 'skip' } } },
-    { source: { unknownComponents: 'skip' } },
-    { source: { unknown: 1 } },
+    { contentSource: 'source' },
+    { source: {} },
+    { components: { X: 'skip' } },
+    { components: { X: 'throw' } },
+    { unknownComponents: 'fallback' },
+    { renderPage: 'x' },
+    { routeRules: [{ route: '/a', contentSource: 'html' }] },
   ])('rejects %j', (markdown) => {
     expect(() => getConfig({ markdown } as never)).toThrow();
   });
 
-  it('accepts every documented source option', () => {
-    const source = {
-      components: { A: () => null, B: 'unwrap', C: 'remove' },
-      unknownComponents: 'unwrap',
-      renderPage: () => undefined,
-      remarkPlugins: [() => undefined, [() => undefined, { a: 1 }]],
-      transformOutput: (markdown: string) => markdown,
-      titleHeading: false,
-      description: 'paragraph',
-      links: 'preserve',
+  it('accepts every documented option', () => {
+    const markdown = {
+      components: { A: () => null, B: 'unwrap', C: 'remove', D: 'keep' },
+      unknownComponents: 'throw',
+      mdxRemarkPlugins: [() => undefined, [() => undefined, { a: 1 }]],
       aliases: { '@snippets': '../snippets' },
-      admonitionKeywords: ['release'],
-      cacheKey: 'v1',
+      renderPage: () => undefined,
+      transformOutput: (text: string) => text,
     };
+    const afterExport = (): void => undefined;
     expect(
-      getConfig({ markdown: { source } } as never).markdown?.source
-    ).toEqual(source);
+      getConfig({ markdown, llmsTxt: false, afterExport } as never)
+    ).toMatchObject({ markdown, llmsTxt: false, afterExport });
   });
 });

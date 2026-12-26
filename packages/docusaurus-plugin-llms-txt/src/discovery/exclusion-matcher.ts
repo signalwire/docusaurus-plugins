@@ -7,7 +7,7 @@
 
 import { createMatcher } from '@docusaurus/utils';
 
-import { ensureLeadingSlash } from '../utils';
+import { ensureLeadingSlash } from '../utils/index.js';
 
 /**
  * Create exclusion matcher function from exclude patterns

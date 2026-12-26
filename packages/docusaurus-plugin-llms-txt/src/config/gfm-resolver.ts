@@ -5,9 +5,9 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-import { DEFAULT_GFM } from '../constants';
+import { DEFAULT_GFM } from '../constants.js';
 
-import type { PluginOptions, MarkdownOptions } from '../types';
+import type { PluginOptions, MarkdownOptions } from '../types/index.js';
 
 /**
  * Resolve GFM configuration with defaults

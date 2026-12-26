@@ -4,10 +4,17 @@
  * This source code is licensed under the MIT license found in the
  * LICENSE file in the root directory of this source tree.
  */
-import baseLogger from '@docusaurus/logger';
+import docusaurusLogger from '@docusaurus/logger';
 
-import type { Logger } from '../types';
+import { defaultExport } from '../utils/default-export.js';
+
+import type { Logger } from '../types/index.js';
 import type { ReportingSeverity } from '@docusaurus/types';
+
+const baseLogger =
+  defaultExport<(typeof import('@docusaurus/logger'))['default']>(
+    docusaurusLogger
+  );
 
 /**
  * Logger implementation with separated concerns:

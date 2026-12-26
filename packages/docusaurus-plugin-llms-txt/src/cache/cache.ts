@@ -7,22 +7,21 @@
 
 import path from 'path';
 
-import packageJson from '../../package.json';
-import { CACHE_FILENAME, CACHE_SCHEMA_VERSION } from '../constants';
-import { CacheIO } from './cache-io';
-import { isCachedRouteValid, calcConfigHash } from './cache-validation';
-import { getMarkdownConfig } from '../config';
-import { getEffectiveConfigForRoute } from '../config/route-rules';
-import { classifyRoute } from '../discovery/content-classifier';
-import { routePathToHtmlPath } from '../discovery/route-filter';
-import { PathManager, htmlPathToMdPath } from '../filesystem/paths';
+import { CACHE_FILENAME, CACHE_SCHEMA_VERSION } from '../constants.js';
+import { CacheIO } from './cache-io.js';
+import { isCachedRouteValid, calcConfigHash } from './cache-validation.js';
+import { getMarkdownConfig } from '../config/index.js';
+import { getEffectiveConfigForRoute } from '../config/route-rules.js';
+import { classifyRoute } from '../discovery/content-classifier.js';
+import { routePathToHtmlPath } from '../discovery/route-filter.js';
+import { PathManager, htmlPathToMdPath } from '../filesystem/paths.js';
 
 import type {
   DocInfo,
   PluginOptions,
   CachedRouteInfo,
   CacheSchema,
-} from '../types';
+} from '../types/index.js';
 import type { RouteConfig, PluginRouteConfig } from '@docusaurus/types';
 
 /**
@@ -64,14 +63,12 @@ export class CacheManager {
   /** Check if cached route is still valid using focused validation */
   async isCachedRouteValid(
     cachedRoute: CachedRouteInfo,
-    currentConfig: PluginOptions,
-    routeTableHash = ''
+    currentConfig: PluginOptions
   ): Promise<boolean> {
     return isCachedRouteValid(
       cachedRoute,
       currentConfig,
-      this.pathManager.directories,
-      routeTableHash
+      this.pathManager.directories
     );
   }
 
@@ -85,11 +82,7 @@ export class CacheManager {
     cache: CacheSchema,
     currentConfig: PluginOptions
   ): boolean {
-    const currentConfigHash = calcConfigHash(currentConfig);
-    return (
-      cache.pluginVersion === packageJson.version &&
-      cache.configHash === currentConfigHash
-    );
+    return cache.configHash === calcConfigHash(currentConfig);
   }
 
   /** Calculate configuration hash */
@@ -122,9 +115,7 @@ export class CacheManager {
           this.siteConfig?.trailingSlash,
           this.siteConfig?.baseUrl ?? '/'
         ),
-        ...(route.metadata?.sourceFilePath
-          ? { sourceFilePath: route.metadata.sourceFilePath }
-          : {}),
+        sourceFilePath: route.metadata?.sourceFilePath,
       };
 
       const pluginInfo = pluginName ? { plugin: pluginName } : ({} as const);
@@ -173,8 +164,7 @@ export class CacheManager {
       hash,
       title: doc.title,
       description: doc.description,
-      processingBackend: doc.processingBackend ?? 'html',
-      sourceFallbackReasons: doc.sourceFallbackReasons,
+      processingBackend: doc.processingBackend,
     };
 
     if (enableFiles && doc.markdownFile) {
@@ -203,9 +193,6 @@ export class CacheManager {
       title: cachedRoute.title,
       description: cachedRoute.description ?? '',
       processingBackend: cachedRoute.processingBackend,
-      ...(cachedRoute.sourceFallbackReasons
-        ? { sourceFallbackReasons: cachedRoute.sourceFallbackReasons }
-        : {}),
     };
 
     const markdownInfo = cachedRoute.markdownFile
@@ -222,7 +209,6 @@ export class CacheManager {
   ): Promise<void> {
     const updatedCache = {
       schemaVersion: CACHE_SCHEMA_VERSION,
-      pluginVersion: packageJson.version,
       configHash: calcConfigHash(config),
       routes: cachedRoutes,
     };

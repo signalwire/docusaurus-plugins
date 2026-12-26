@@ -5,11 +5,14 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-import { getEffectiveConfigForRoute, getLlmsTxtConfig } from '../config';
-import { findQualityIssues } from '../config/section-validator';
-import { TREE_ROOT_NAME, INDEX_IDENTIFIER } from '../constants';
-import { handleSectionError } from '../errors/section-errors';
-import { ensureLeadingSlash, sortByPosition } from '../utils';
+import {
+  getEffectiveConfigForRoute,
+  getLlmsTxtConfig,
+} from '../config/index.js';
+import { findQualityIssues } from '../config/section-validator.js';
+import { TREE_ROOT_NAME, INDEX_IDENTIFIER } from '../constants.js';
+import { handleSectionError } from '../errors/section-errors.js';
+import { ensureLeadingSlash, sortByPosition } from '../utils/index.js';
 
 import type {
   DocInfo,
@@ -18,7 +21,7 @@ import type {
   SectionDefinition,
   OptionalLink,
   Logger,
-} from '../types';
+} from '../types/index.js';
 
 /**
  * Build hierarchical tree from docs using section-based organization

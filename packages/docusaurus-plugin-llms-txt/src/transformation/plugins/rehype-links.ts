@@ -7,10 +7,10 @@
 import { parseLocalURLPath, createMatcher } from '@docusaurus/utils';
 import { visit } from 'unist-util-visit';
 
-import { HTML_OR_MD_EXTENSION_REGEX } from '../../constants';
-import { formatUrl, ensureLeadingSlash } from '../../utils/url';
+import { HTML_OR_MD_EXTENSION_REGEX } from '../../constants.js';
+import { formatUrl, ensureLeadingSlash } from '../../utils/url.js';
 
-import type { RehypeLinksOptions, CachedRouteInfo } from '../../types';
+import type { RehypeLinksOptions, CachedRouteInfo } from '../../types/index.js';
 import type { Root, Element } from 'hast';
 import type { Plugin } from 'unified';
 

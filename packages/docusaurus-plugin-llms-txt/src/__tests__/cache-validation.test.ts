@@ -7,8 +7,6 @@
 
 import { calcConfigHash } from '../cache/cache-validation';
 
-import type { SourceOptions } from '../types';
-
 jest.mock('../config', () => ({
   getMarkdownConfig: jest.fn(),
 }));
@@ -28,25 +26,21 @@ describe('calcConfigHash', () => {
 
   it('changes when nested output options change', () => {
     const first = calcConfigHash({
-      markdown: { contentSource: 'html' },
+      markdown: { enableFiles: true },
       llmsTxt: { siteTitle: 'First' },
     });
     const second = calcConfigHash({
-      markdown: { contentSource: 'source' },
+      markdown: { enableFiles: false },
       llmsTxt: { siteTitle: 'Second' },
     });
 
     expect(first).not.toBe(second);
   });
 
-  it('changes with source.cacheKey and with the code of a handler', () => {
-    const hash = (source: SourceOptions): string =>
-      calcConfigHash({ markdown: { contentSource: 'source', source } });
-
-    expect(hash({ cacheKey: 'a' })).not.toBe(hash({ cacheKey: 'b' }));
-    expect(hash({ components: { X: () => 'a' } })).not.toBe(
-      hash({ components: { X: () => 'b' } })
-    );
+  it('changes with the code of a component rule', () => {
+    expect(
+      calcConfigHash({ markdown: { components: { X: () => 'a' } } })
+    ).not.toBe(calcConfigHash({ markdown: { components: { X: () => 'b' } } }));
   });
 
   it('handles circular plugin options without crashing', () => {

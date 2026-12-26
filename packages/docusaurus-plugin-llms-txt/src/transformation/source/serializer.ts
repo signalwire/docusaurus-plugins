@@ -11,12 +11,17 @@ import remarkGfm from 'remark-gfm';
 import remarkParse from 'remark-parse';
 import { unified } from 'unified';
 
-import { getMarkdownConfig } from '../../config';
-import { defaultPluginRegistry } from '../plugins/plugin-registry';
-import { findHandler } from './jsx';
+import { findHandler, remarkKeptJsx } from './jsx.js';
+import { getMarkdownConfig } from '../../config/index.js';
+import { defaultPluginRegistry } from '../plugins/plugin-registry.js';
 
-import type { Logger, MdastNode, MdastRoot, PluginOptions } from '../../types';
-import type { HandlerMap, ToMarkdownData, ToMarkdownExtension } from './jsx';
+import type { HandlerMap, ToMarkdownData, ToMarkdownExtension } from './jsx.js';
+import type {
+  Logger,
+  MdastNode,
+  MdastRoot,
+  PluginOptions,
+} from '../../types/index.js';
 import type { Handle, Info, State } from 'mdast-util-to-markdown';
 import type { Processor } from 'unified';
 
@@ -349,6 +354,7 @@ export function createSourceSerializer(
     logger,
   });
   processor.use(remarkReadableMarkdown as never, extensions as never);
+  processor.use(remarkKeptJsx as never);
   defaultPluginRegistry.applyStringifyPlugins(processor, {
     remarkStringify: { bullet: '-', rule: '-', ...markdown.remarkStringify },
   });

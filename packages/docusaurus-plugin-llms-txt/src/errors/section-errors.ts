@@ -5,7 +5,7 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-import type { Logger } from '../types/public';
+import type { Logger } from '../types/public.js';
 
 /**
  * Fatal section errors that always throw

@@ -5,7 +5,7 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-import type { MdastNode } from '../../types';
+import type { MdastNode } from '../../types/index.js';
 
 /** The parts of an estree node the evaluator reads. */
 interface EsNode {
@@ -16,14 +16,6 @@ interface EsNode {
 
 /** Names an expression may refer to, evaluated on first use. */
 export type Bindings = Map<string, () => unknown>;
-
-/** Binding for `require('./data.json')`. No identifier can be spelled like it. */
-export const JSON_READER = "require('*.json')";
-
-/** Reads an imported JSON file. Throws {@link NotStaticError} if it cannot. */
-export type JsonReader = (source: string) => unknown;
-
-export const isJsonFile = (source: string): boolean => /\.json$/i.test(source);
 
 /** Thrown for any expression whose value is not known without running it. */
 export class NotStaticError extends Error {}
@@ -107,13 +99,21 @@ function evaluateMember(node: EsNode, bindings: Bindings): unknown {
   return undefined;
 }
 
+/** Operands of these types have no conversion that runs their own code. */
+function primitive(value: unknown): number {
+  if (value !== null && typeof value === 'object') {
+    throw new NotStaticError('arithmetic with an object');
+  }
+  return value as number;
+}
+
 function evaluateUnary(node: EsNode, bindings: Bindings): unknown {
   const value = evaluate(node.argument, bindings);
   switch (node.operator) {
     case '-':
-      return -Number(value);
+      return -primitive(value);
     case '+':
-      return Number(value);
+      return +primitive(value);
     case '!':
       return !value;
     case 'void':
@@ -128,15 +128,13 @@ function evaluateBinary(node: EsNode, bindings: Bindings): unknown {
   const right = evaluate(node.right, bindings);
   switch (node.operator) {
     case '+':
-      return typeof left === 'number' && typeof right === 'number'
-        ? left + right
-        : `${String(left)}${String(right)}`;
+      return primitive(left) + primitive(right);
     case '-':
-      return Number(left) - Number(right);
+      return primitive(left) - primitive(right);
     case '*':
-      return Number(left) * Number(right);
+      return primitive(left) * primitive(right);
     case '/':
-      return Number(left) / Number(right);
+      return primitive(left) / primitive(right);
     case '===':
       return left === right;
     case '!==':
@@ -157,26 +155,22 @@ function evaluateLogical(node: EsNode, bindings: Bindings): unknown {
   return left ?? evaluate(node.right, bindings);
 }
 
-/** The one call with a known value: `require('./data.json')`. */
+/** The only functions in scope are the ones this plugin binds. */
 function evaluateCall(node: EsNode, bindings: Bindings): unknown {
-  const source: unknown = node.arguments[0]?.value;
-  const readJson = bindings.get(JSON_READER)?.() as JsonReader | undefined;
-  if (
-    !readJson ||
-    node.callee.name !== 'require' ||
-    node.arguments.length !== 1 ||
-    typeof source !== 'string' ||
-    !isJsonFile(source)
-  ) {
+  const callee =
+    node.callee.type === 'Identifier' && bindings.get(node.callee.name)?.();
+  if (typeof callee !== 'function') {
     throw new NotStaticError(node.type);
   }
-  return readJson(source);
+  return callee(
+    ...evaluateArray({ type: '', elements: node.arguments }, bindings)
+  );
 }
 
 /**
  * Evaluate a static expression by walking its estree. Nothing is executed:
- * functions, `new`, assignments, JSX and calls other than `require` of a JSON
- * file throw {@link NotStaticError}.
+ * functions, `new`, assignments, JSX and calls of anything but the functions
+ * in `bindings` throw {@link NotStaticError}.
  */
 export function evaluate(node: EsNode, bindings: Bindings): unknown {
   switch (node.type) {
@@ -243,6 +237,24 @@ export function isEmptyExpression(node: MdastNode): boolean {
     : String(node.value ?? '').trim() === '';
 }
 
+/** Whether the value of an expression depends on names of its file. */
+export function usesNames(node: MdastNode): boolean {
+  const visitNode = (value: unknown): boolean =>
+    Array.isArray(value)
+      ? value.some(visitNode)
+      : typeof value === 'object' &&
+        value !== null &&
+        ((value as EsNode).type === 'Identifier' ||
+          Object.entries(value).some(
+            ([key, child]) =>
+              // `a` in `{ a: 1 }` and `x.a` is not a variable.
+              ((value as EsNode).computed ||
+                !['key', 'property'].includes(key)) &&
+              visitNode(child)
+          ));
+  return visitNode(programOf(node)?.body);
+}
+
 /** Evaluate an MDX expression node. Throws {@link NotStaticError}. */
 export function evaluateExpressionNode(
   node: MdastNode,
@@ -281,25 +293,26 @@ export function bindLazily(
   });
 }
 
+export interface EsmImport {
+  readonly local: string;
+  /** Name in the module, `default` for a default import */
+  readonly imported: string;
+  readonly source: string;
+}
+
 /**
  * Read a file's `import`/`export` block: bind `export const` values and
- * return the default imports.
+ * return the imports.
  */
-export function readEsm(
-  node: MdastNode,
-  bindings: Bindings
-): Array<{ local: string; source: string }> {
-  const imports: Array<{ local: string; source: string }> = [];
+export function readEsm(node: MdastNode, bindings: Bindings): EsmImport[] {
+  const imports: EsmImport[] = [];
   for (const statement of (programOf(node)?.body ?? []) as EsNode[]) {
     if (statement.type === 'ImportDeclaration') {
       for (const specifier of statement.specifiers as EsNode[]) {
-        const isDefault =
-          specifier.type === 'ImportDefaultSpecifier' ||
-          (specifier.type === 'ImportSpecifier' &&
-            specifier.imported.name === 'default');
-        if (isDefault) {
+        if (specifier.type !== 'ImportNamespaceSpecifier') {
           imports.push({
             local: specifier.local.name,
+            imported: specifier.imported?.name ?? 'default',
             source: String(statement.source.value),
           });
         }

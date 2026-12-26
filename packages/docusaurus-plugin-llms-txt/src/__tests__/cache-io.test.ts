@@ -42,7 +42,6 @@ describe('CacheIO schema validation', () => {
     const cachePath = await createCachePath();
     const cache = {
       schemaVersion: CACHE_SCHEMA_VERSION,
-      pluginVersion: 'test',
       configHash: 'hash',
       routes: [
         {
@@ -65,7 +64,6 @@ describe('CacheIO schema validation', () => {
     await writeFile(
       cachePath,
       JSON.stringify({
-        pluginVersion: '2.0.0-alpha.7',
         configHash: 'hash',
         routes: [
           {
@@ -81,7 +79,6 @@ describe('CacheIO schema validation', () => {
 
     await expect(cacheIO.loadCache()).resolves.toEqual({
       schemaVersion: CACHE_SCHEMA_VERSION,
-      pluginVersion: '',
       configHash: '',
       routes: [],
     });

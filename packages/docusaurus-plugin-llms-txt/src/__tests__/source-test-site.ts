@@ -7,19 +7,25 @@
 import os from 'node:os';
 import path from 'node:path';
 
+import { DEFAULT_PARSE_FRONT_MATTER } from '@docusaurus/utils';
 import fs from 'fs-extra';
 
 import { getConfig } from '../config';
-import { createSourceProcessor } from '../transformation/source-file-processor';
+import { createPageExporter } from '../transformation/page-exporter';
 
-import type { SourceProcessingResult } from '../transformation/source-file-processor';
 import type {
   CachedRouteInfo,
+  DocInfo,
   Logger,
   MarkdownOptions,
+  SiteBuild,
   SiteConfig,
-  SourceOptions,
 } from '../types';
+import type {
+  LoadedPlugin,
+  MarkdownConfig,
+  PluginRouteConfig,
+} from '@docusaurus/types';
 
 export function createLogger(): jest.Mocked<Logger> {
   return {
@@ -50,6 +56,62 @@ export function cachedRoute(
   };
 }
 
+/** What Docusaurus passes when a site sets nothing. */
+export function siteConfig(
+  overrides: Partial<Omit<SiteConfig, 'markdown'>> & {
+    readonly markdown?: Partial<MarkdownConfig>;
+  } = {}
+): SiteConfig {
+  return {
+    title: 'Site',
+    url: 'https://example.com',
+    baseUrl: '/',
+    trailingSlash: undefined,
+    staticDirectories: ['static'],
+    ...overrides,
+    markdown: {
+      format: 'mdx',
+      mermaid: false,
+      emoji: true,
+      mdx1Compat: { comments: true, admonitions: true, headingIds: true },
+      anchors: { maintainCase: false },
+      hooks: {
+        onBrokenMarkdownLinks: 'warn',
+        onBrokenMarkdownImages: 'throw',
+      },
+      parseFrontMatter: DEFAULT_PARSE_FRONT_MATTER,
+      remarkRehypeOptions: undefined,
+      ...overrides.markdown,
+    },
+  };
+}
+
+/** A route and a content plugin as they are after Docusaurus's build. */
+export const pluginRoute = (
+  route: Pick<CachedRouteInfo, 'path' | 'sourceFilePath'>,
+  name = 'docusaurus-plugin-content-docs'
+): PluginRouteConfig => ({
+  path: route.path,
+  component: 'x',
+  exact: true,
+  plugin: { name, id: 'default' },
+  ...(route.sourceFilePath && {
+    metadata: { sourceFilePath: route.sourceFilePath },
+  }),
+});
+
+export const contentPlugin = (
+  name: string,
+  contentPath: string,
+  options: Record<string, unknown> = {},
+  content: unknown = undefined
+): LoadedPlugin =>
+  ({
+    name,
+    content,
+    options: { id: 'default', path: contentPath, ...options },
+  }) as unknown as LoadedPlugin;
+
 export interface PageOptions {
   /** `SITE/<file>` contents by relative path */
   readonly files?: Readonly<Record<string, string>>;
@@ -57,11 +119,11 @@ export interface PageOptions {
   readonly sourceFilePath?: string;
   readonly routePath?: string;
   readonly frontMatter?: Readonly<Record<string, unknown>>;
-  readonly source?: SourceOptions;
   readonly markdown?: MarkdownOptions;
   readonly routes?: readonly CachedRouteInfo[];
-  readonly siteConfig?: Partial<SiteConfig>;
-  readonly siteUrl?: string;
+  readonly siteConfig?: Parameters<typeof siteConfig>[0];
+  /** Options of the site's docs plugin */
+  readonly docs?: Readonly<Record<string, unknown>>;
 }
 
 export interface TestSite {
@@ -69,25 +131,52 @@ export interface TestSite {
   readonly outDir: string;
   readonly logger: jest.Mocked<Logger>;
   write: (_file: string, _content: string) => Promise<void>;
-  /** Process a page and return the raw result. */
-  run: (
-    _body: string,
-    _options?: PageOptions
-  ) => Promise<SourceProcessingResult>;
-  /** Process a page that must succeed and return its Markdown. */
+  /** Export a page. */
+  run: (_body: string, _options?: PageOptions) => Promise<DocInfo>;
+  /** Export a page and return its Markdown. */
   render: (_body: string, _options?: PageOptions) => Promise<string>;
+  /** Export a route without a Markdown source. */
+  exportRoute: (
+    _route: CachedRouteInfo,
+    _markdown?: MarkdownOptions
+  ) => Promise<DocInfo>;
   remove: () => Promise<void>;
 }
 
-/** A temporary site directory with one page that is processed from source. */
+/** A temporary site directory with one page that is exported. */
 export async function createTestSite(): Promise<TestSite> {
   const siteDir = await fs.mkdtemp(path.join(os.tmpdir(), 'llms-source-'));
   const outDir = path.join(siteDir, 'build');
   await fs.ensureDir(outDir);
   const logger = createLogger();
+  logger.report.mockImplementation((severity, message) => {
+    if (severity === 'throw') {
+      throw new Error(message);
+    }
+  });
 
   const write = async (file: string, content: string): Promise<void> => {
     await fs.outputFile(path.join(siteDir, file), content);
+  };
+
+  const exportWith = async (
+    route: CachedRouteInfo,
+    routes: readonly CachedRouteInfo[],
+    options: PageOptions,
+    build: SiteBuild | undefined
+  ): Promise<DocInfo> => {
+    const exporter = await createPageExporter({
+      config: getConfig({ markdown: options.markdown ?? {} }),
+      siteConfig: siteConfig(options.siteConfig),
+      build,
+      siteDir,
+      outDir,
+      logger,
+      routeLookup: new Map(routes.map((item) => [item.path, item])),
+    });
+    const doc = await exporter.exportPage(route);
+    exporter.reportUnhandled();
+    return doc;
   };
 
   const run: TestSite['run'] = async (body, options = {}) => {
@@ -107,28 +196,13 @@ export async function createTestSite(): Promise<TestSite> {
       sourceFilePath,
     });
     const routes = [route, ...(options.routes ?? [])];
-    return createSourceProcessor({
-      config: getConfig({
-        markdown: {
-          contentSource: 'source',
-          source: options.source,
-          ...options.markdown,
-        },
-      }),
-      siteConfig: { baseUrl: '/', ...options.siteConfig },
-      siteDir,
-      outDir,
-      siteUrl: options.siteUrl ?? 'https://example.com/',
-      logger,
-      routeLookup: new Map(routes.map((item) => [item.path, item])),
-      sourceLookup: new Map(
-        routes.flatMap((item) =>
-          item.sourceFilePath
-            ? [[path.join(siteDir, item.sourceFilePath), item]]
-            : []
-        )
-      ),
-    }).process(route);
+    return exportWith(route, routes, options, {
+      plugins: [
+        contentPlugin('docusaurus-plugin-content-docs', 'docs', options.docs),
+      ],
+      routes: routes.map((item) => pluginRoute(item)),
+      localizationDir: path.join(siteDir, 'i18n/en'),
+    });
   };
 
   return {
@@ -138,17 +212,11 @@ export async function createTestSite(): Promise<TestSite> {
     write,
     run,
     render: async (body, options) => {
-      const result = await run(body, options);
-      if (result.kind !== 'source') {
-        throw new Error(
-          `Expected source output, got ${JSON.stringify(result)}`
-        );
-      }
-      return fs.readFile(
-        path.join(outDir, result.doc.markdownFile ?? ''),
-        'utf8'
-      );
+      const { markdownFile = '' } = await run(body, options);
+      return fs.readFile(path.join(outDir, markdownFile), 'utf8');
     },
+    exportRoute: (route, markdown) =>
+      exportWith(route, [route], { markdown }, undefined),
     remove: () => fs.remove(siteDir),
   };
 }

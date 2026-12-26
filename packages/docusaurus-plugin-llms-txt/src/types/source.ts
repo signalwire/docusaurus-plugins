@@ -5,10 +5,8 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-import type { Logger, PluginInput } from './public';
-
-/** What a route's Markdown is generated from. */
-export type ContentSource = 'html' | 'source';
+import type { Logger } from './public.js';
+import type { Plugin } from '@docusaurus/types';
 
 /**
  * Any mdast node, including MDX nodes and nodes added by remark plugins.
@@ -51,9 +49,7 @@ export interface SourceParseOptions {
   readonly format?: 'mdx' | 'md';
 }
 
-/**
- * Passed to component handlers, `renderPage` and `transformOutput`.
- */
+/** Passed to component handlers, `renderPage` and `transformOutput`. */
 export interface SourceContext {
   /** Absolute path of the page's source; undefined if the route has none */
   readonly sourcePath: string | undefined;
@@ -88,7 +84,10 @@ export interface SourceContext {
    * nodes for an inline one.
    */
   children: (_node: MdastNode) => Promise<MdastNode[]>;
-  /** Parse a Markdown/MDX string into processed block nodes. */
+  /**
+   * Parse a Markdown/MDX string into processed block nodes, with the remark
+   * plugins of the content plugin the page belongs to.
+   */
   parse: (
     _markdown: string,
     _options?: SourceParseOptions
@@ -113,11 +112,14 @@ export type ComponentHandler = (
   _ctx: SourceContext
 ) => ComponentHandlerResult | Promise<ComponentHandlerResult>;
 
-/** `'unwrap'` keeps only the children, `'remove'` drops the element. */
-export type ComponentRule = ComponentHandler | 'unwrap' | 'remove';
+/**
+ * `'unwrap'` keeps only the children, `'remove'` drops the element and
+ * `'keep'` leaves it in the Markdown as written.
+ */
+export type ComponentRule = ComponentHandler | 'keep' | 'unwrap' | 'remove';
 
-/** What to do with a component nothing handles. */
-export type UnknownComponentsPolicy = 'keep' | 'fallback' | 'unwrap' | 'remove';
+/** What to do with a component without a rule. */
+export type UnknownComponentsPolicy = 'keep' | 'unwrap' | 'remove' | 'throw';
 
 export type RenderPageResult = string | MdastRoot | undefined;
 
@@ -132,60 +134,23 @@ export type TransformOutput = (
   _ctx: SourceContext
 ) => string | Promise<string>;
 
-/**
- * Options for `contentSource: 'source'`. Ignored for HTML routes.
- */
-export interface SourceOptions {
-  /** How to render MDX JSX elements, by tag name */
-  readonly components?: Readonly<Record<string, ComponentRule>>;
+/** A page whose Markdown was exported. */
+export interface ExportedPage {
+  /** Route path, including the site's `baseUrl` */
+  readonly routePath: string;
+  readonly title: string;
+  readonly description: string;
   /**
-   * What to do with components without a rule, and with anything else that
-   * cannot be resolved from source: non-static expressions, unresolved
-   * partials, file links and local assets.
-   * - `'keep'` (default): leave it in the Markdown as written. The content of
-   *   a component is still processed
-   * - `'fallback'`: use the built HTML for the whole page
-   * - `'unwrap'`: keep the component's children, drop the rest
-   * - `'remove'`: drop the component with its children
+   * Absolute path of the Markdown file; undefined with `enableFiles: false`
    */
-  readonly unknownComponents?: UnknownComponentsPolicy;
-  /** Take over a whole page before normal processing */
-  readonly renderPage?: RenderPage;
-  /**
-   * Unified plugins run on the source tree, while JSX nodes and code block
-   * metastrings are still present. Syntax extensions such as `remark-math`
-   * also apply to parsing.
-   */
-  readonly remarkPlugins?: readonly PluginInput[];
-  /** Last step per document */
-  readonly transformOutput?: TransformOutput;
-  /** Make every document start with `# Title` (default: true) */
-  readonly titleHeading?: boolean;
-  /**
-   * Emit the front matter description under the title
-   * (default: 'omit')
-   */
-  readonly description?: 'omit' | 'paragraph' | 'blockquote';
-  /**
-   * `'resolve'` (default) applies `relativePaths`/`enableFiles` to internal
-   * links, as in HTML mode. `'preserve'` keeps URLs as authored; links to
-   * `.md`/`.mdx` files still become the URL of the target page.
-   */
-  readonly links?: 'resolve' | 'preserve';
-  /**
-   * Import aliases for Markdown partials, relative to the site directory,
-   * e.g. `{ '@snippets': '../snippets' }`. `@site` is built in. Partials can
-   * only be read from the site directory and these directories.
-   */
-  readonly aliases?: Readonly<Record<string, string>>;
-  /** Admonition keywords added to the Docusaurus defaults */
-  readonly admonitionKeywords?: readonly string[];
-  /**
-   * Any string that changes when data read by your hooks changes, such as a
-   * hash of an OpenAPI file. A new value regenerates every page.
-   */
-  readonly cacheKey?: string;
+  readonly markdownPath?: string;
 }
 
-/** What to do when pages fall back from source to HTML. */
-export type OnSourceFallback = 'ignore' | 'log' | 'warn' | 'throw';
+type PostBuildProps = Parameters<NonNullable<Plugin['postBuild']>>[0];
+
+/** Runs once per build, after every file of the plugin is written. */
+export type AfterExport = (
+  _props: PostBuildProps & {
+    readonly pages: readonly ExportedPage[];
+  }
+) => void | Promise<void>;

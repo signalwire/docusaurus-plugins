@@ -5,14 +5,17 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-import path from 'path';
+import { toMessageRelativeFilePath } from '@docusaurus/utils';
 
-import { DEFAULT_PARSE_FRONT_MATTER } from '@docusaurus/utils';
-import fs from 'fs-extra';
-
-import { convertAdmonition, convertHtmlElement } from './html-elements';
-import { expressionText, isKept, keep, writtenAttributes } from './jsx';
-import { getSourceFormat, preprocessSource } from './parser';
+import {
+  convertAdmonition,
+  convertCodeBlock,
+  convertDetails,
+  convertHtmlElement,
+  convertTabItem,
+  convertTabs,
+} from './html-elements.js';
+import { expressionText, isKept, keep, writtenAttributes } from './jsx.js';
 import {
   isPhrasing,
   nestable,
@@ -21,41 +24,33 @@ import {
   toCellContent,
   toFlow,
   toPhrasing,
-} from './phrasing';
+} from './phrasing.js';
 import {
   bindLazily,
   evaluateExpressionNode,
   isEmptyExpression,
-  isJsonFile,
-  JSON_READER,
   NotStaticError,
   readEsm,
-} from './static-eval';
-import {
-  appendReferencedDefinitions,
-  isLlmsIgnore,
-  isLlmsOnly,
-  isOnlyMdx,
-  markdownNodeText,
-  projectLlmsChildren,
-} from '../../visibility/ast';
-import { originalParseFrontMatter } from '../../visibility/front-matter';
-import { mayHaveTags, withTagElements } from '../../visibility/tags';
+  usesNames,
+} from './static-eval.js';
+import { hasLlmsTag, UnhandledTagError } from '../../llms-tags.js';
 
-import type { FileUrlResolver } from './links';
-import type { SourceFormat, SourceParser } from './parser';
-import type { SourceSerializer } from './serializer';
-import type { Bindings, JsonReader } from './static-eval';
+import type { MdxCompiler } from './mdx-compiler.js';
+import type { ParsedMdx, SourceFile, SourceReader } from './reader.js';
+import type { SourceSerializer } from './serializer.js';
+import type { SiteCompilers } from './site-compilers.js';
+import type { SiteFiles } from './site-files.js';
+import type { Bindings } from './static-eval.js';
 import type {
+  ComponentHandler,
   ComponentHandlerResult,
-  Logger,
+  ComponentRule,
   MdastNode,
   MdastRoot,
   MdxJsxElement,
-  SiteMarkdownConfig,
   SourceContext,
-  SourceOptions,
-} from '../../types';
+  UnknownComponentsPolicy,
+} from '../../types/index.js';
 
 /** Guards against partials or handlers that include themselves. */
 const MAX_DEPTH = 100;
@@ -69,25 +64,14 @@ class RenderedNodes {
   }
 }
 
-type ImportedFile = { readonly path: string } | { readonly problem: string };
-
-/** Holds the content of one `<llms-only>` while it is processed. */
-const LLMS_ONLY_NODE = 'llmsOnly';
-
-/** Finished content of one `<llms-only>`, and whether it is part of a line. */
-export interface LlmsOnlyNodes {
-  readonly inline: boolean;
-  readonly nodes: readonly MdastNode[];
-}
-
 /** What a piece of source can see: its file, imports, exports and props. */
 interface Scope {
-  readonly filePath: string | undefined;
-  readonly content: string;
+  readonly filePath: string;
+  readonly compiler: MdxCompiler;
+  readonly text: string;
   readonly bindings: Bindings;
-  readonly partials: Map<string, ImportedFile>;
-  /** Raw HTML is ordinary Markdown here, not a sign of an unparsed page. */
-  readonly allowHtml: boolean;
+  /** Absolute paths by component name; undefined if a path is unknown. */
+  readonly partials: Map<string, string | undefined>;
   /** Keep line breaks of expression values (inside `<pre>`). */
   readonly preformatted: boolean;
   readonly depth: number;
@@ -106,17 +90,35 @@ export type SourcePage = Pick<
   | 'logger'
 >;
 
-export interface SourceDocumentOptions {
-  readonly source: SourceOptions;
-  readonly parser: SourceParser;
+/** What all documents of a build share. */
+export interface DocumentOptions {
+  readonly components: Readonly<Record<string, ComponentRule>>;
+  readonly unknownComponents: UnknownComponentsPolicy;
+  readonly reader: SourceReader;
+  readonly compilers: SiteCompilers;
+  readonly files: SiteFiles;
   readonly serializer: SourceSerializer;
-  readonly markdownConfig: SiteMarkdownConfig | undefined;
-  readonly admonitionKeywords: readonly string[];
-  readonly resolveFileUrl: FileUrlResolver;
-  readonly logger: Logger;
-  /** Whether `<llms-only>` and `<llms-ignore>` have a meaning. */
-  readonly visibilityTags: boolean;
 }
+
+type BuiltInRule = (
+  _node: MdastNode,
+  _ctx: SourceContext
+) => Promise<MdastNode[]>;
+
+/** Rules for components of the theme, and the attribute with their label. */
+const BUILT_IN_RULES: ReadonlyMap<string, [BuiltInRule, string?]> = new Map([
+  ['Admonition', [convertAdmonition, 'title']],
+  ['CodeBlock', [convertCodeBlock, 'title']],
+  ['Details', [convertDetails, 'summary']],
+  ['TabItem', [convertTabItem, 'label']],
+  ['Tabs', [convertTabs]],
+]);
+
+/** The `title="..."` of a code block's metastring. */
+const FENCE_TITLE = /(?<!\S)title=(?<quote>["']).*?\k<quote>/;
+
+/** Longer data of a component would drown the text around it. */
+const MAX_ATTRIBUTE_LENGTH = 2000;
 
 function dedent(content: string): string {
   const lines = content.replace(/^[\t ]*\n/, '').split('\n');
@@ -134,39 +136,6 @@ function containsMdx(node: MdastNode): boolean {
     !isKept(node) &&
     (node.type.startsWith('mdx') || (node.children ?? []).some(containsMdx))
   );
-}
-
-/**
- * MDX renders the elements of a paragraph without text of its own as blocks,
- * so mark them as such before plugins and handlers see them.
- */
-function markFlowElements(node: MdastNode): MdastNode {
-  if (!node.children) {
-    return node;
-  }
-  const isFlow =
-    node.type === 'paragraph' && !node.data?.isPartOfLine && isOnlyMdx(node);
-  return {
-    ...node,
-    children: node.children.map((child) => {
-      const next = markFlowElements(child);
-      return isFlow && next.type === 'mdxJsxTextElement'
-        ? { ...next, type: 'mdxJsxFlowElement' }
-        : next;
-    }),
-  };
-}
-
-/** Drop a trailing `{#custom-id}`, left as text by the heading id syntax. */
-function withoutHeadingId(children: MdastNode[]): MdastNode[] {
-  const last = children.at(-1);
-  if (last?.type !== 'text') {
-    return children;
-  }
-  return tidyPhrasing([
-    ...children.slice(0, -1),
-    textNode(String(last.value).replace(/\s*\{#[^\s{}]+\}\s*$/, '')),
-  ]);
 }
 
 function describeExpression(node: MdastNode): string {
@@ -256,32 +225,28 @@ function assertNode(value: unknown): asserts value is MdastNode {
   }
 }
 
-/**
- * Turns the MDX of one page into plain mdast. Problems that need the built
- * page are collected in `problems` rather than thrown, so one run reports
- * them all.
- */
+/** Turns the MDX of one page into plain mdast. */
 export class SourceDocument {
-  readonly problems = new Set<string>();
-  /** Absolute paths of the partials, JSON files and assets the page uses. */
-  readonly dependencies = new Set<string>();
+  /** Components and expressions that have no Markdown form. */
+  readonly unhandled = new Set<string>();
+  /** Labels in use: partials can define the same ones. */
+  private readonly footnoteLabels = new Set<string>();
   private readonly pageScope: Scope;
 
   constructor(
     private readonly page: SourcePage,
-    private readonly options: SourceDocumentOptions,
-    /** Labels in use; shared by the documents that end up in one file. */
-    private readonly footnoteLabels = new Set<string>()
+    private readonly options: DocumentOptions,
+    compiler: MdxCompiler,
+    private readonly source?: SourceFile
   ) {
+    const filePath = source && page.sourcePath;
     this.pageScope = {
-      filePath: page.sourcePath,
-      content: page.content,
-      bindings: new Map<string, () => unknown>([
-        ['frontMatter', (): unknown => page.frontMatter],
-        [JSON_READER, (): JsonReader => this.jsonReader(page.sourcePath)],
-      ]),
+      // Text of hooks needs a file to be relative to.
+      filePath: filePath ?? `${page.siteDir}/index.mdx`,
+      compiler,
+      text: source?.text ?? '',
+      bindings: this.bindingsFor(page.frontMatter),
       partials: new Map(),
-      allowHtml: false,
       preformatted: false,
       depth: 0,
     };
@@ -292,301 +257,112 @@ export class SourceDocument {
     return this.contextFor(this.pageScope);
   }
 
-  /** Process the page body, parsed with the given format. */
-  async processPage(format: SourceFormat): Promise<MdastNode[]> {
-    const tree = await this.parseTree(
-      this.page.content,
-      format,
-      this.pageScope.filePath
-    );
-    this.readImports(tree, this.pageScope);
+  /** Process the page's source, or what `renderPage` returned instead. */
+  async process(rendered?: string | MdastRoot): Promise<MdastNode[]> {
+    if (typeof rendered === 'string') {
+      return this.parse(rendered, 'md', this.pageScope);
+    }
+    let tree = rendered;
+    if (!tree) {
+      tree = renameFootnotes(
+        this.source?.tree ?? { type: 'root', children: [] },
+        this.footnoteLabels
+      ) as MdastRoot;
+      this.readImports(tree, this.pageScope);
+    }
     return toFlow(await this.processAll(tree.children, this.pageScope));
   }
 
-  /**
-   * Process only what the page's `<llms-only>` tags hold, for a page whose
-   * other content comes from built HTML.
-   */
-  async processLlmsOnly(format: SourceFormat): Promise<{
-    readonly content: readonly LlmsOnlyNodes[];
-    readonly footnotes: readonly MdastNode[];
-  }> {
-    const parsed = this.parseTags(this.page.content, format);
-    const tags: MdastNode[] = [];
-    const collect = (node: MdastNode): void => {
-      if (isLlmsOnly(node)) {
-        const inline = node.type === 'mdxJsxTextElement';
-        const children = projectLlmsChildren(node.children ?? []);
-        tags.push({
-          type: LLMS_ONLY_NODE,
-          inline,
-          children: inline
-            ? [{ type: 'paragraph', children, data: { isPartOfLine: true } }]
-            : children,
-        });
-      } else if (!isLlmsIgnore(node)) {
-        node.children?.forEach(collect);
-      }
-    };
-    parsed.children.forEach(collect);
+  private bindingsFor(frontMatter: unknown): Bindings {
+    return new Map([['frontMatter', (): unknown => frontMatter]]);
+  }
 
-    const root: MdastRoot = {
-      type: 'root',
-      children: [
-        ...parsed.children.filter((node) => node.type === 'mdxjsEsm'),
-        ...tags,
-      ],
-    };
-    appendReferencedDefinitions(root, {
-      ...parsed,
-      children: projectLlmsChildren(parsed.children),
-    });
-    const tree = inlineReferences(
-      await this.finishTree(root, format, this.pageScope.filePath)
+  /** Process a parsed file or text with names of its own. */
+  private async processParsed(
+    { tree, text }: ParsedMdx,
+    scope: Scope
+  ): Promise<MdastNode[]> {
+    const root = inlineReferences(
+      renameFootnotes(tree, this.footnoteLabels) as MdastRoot
     );
-    this.readImports(tree, this.pageScope);
-    const nodes = await this.processAll(tree.children, this.pageScope);
-    return {
-      content: nodes
-        .filter((node) => node.type === LLMS_ONLY_NODE)
-        .map((node) => {
-          const children = toFlow(node.children ?? []);
-          const [only] = children;
-          return node.inline &&
-            children.length === 1 &&
-            only?.type === 'paragraph'
-            ? { inline: true, nodes: only.children ?? [] }
-            : { inline: false, nodes: children };
-        }),
-      footnotes: nodes.filter((node) => node.type === 'footnoteDefinition'),
-    };
-  }
-
-  /** Process what `renderPage` returned. */
-  async processRendered(result: string | MdastRoot): Promise<MdastNode[]> {
-    return typeof result === 'string'
-      ? this.parse(result, 'md', this.pageScope)
-      : toFlow(await this.processAll(result.children, this.pageScope));
-  }
-
-  private unsupported(problem: string): void {
-    this.problems.add(problem);
-    this.options.logger.debug(`${this.page.routePath}: ${problem}`);
-  }
-
-  private async parseTree(
-    content: string,
-    format: SourceFormat,
-    filePath: string | undefined
-  ): Promise<MdastRoot> {
-    const parsed = this.parseTags(content, format);
-    return this.finishTree(
-      this.options.visibilityTags
-        ? { ...parsed, children: projectLlmsChildren(parsed.children) }
-        : parsed,
-      format,
-      filePath
-    );
-  }
-
-  /** Parse with the visibility tags of either format as elements. */
-  private parseTags(content: string, format: SourceFormat): MdastRoot {
-    const { parser, visibilityTags } = this.options;
-    const parsed = parser.parse(content, format);
-    return visibilityTags && format === 'md' && mayHaveTags(content)
-      ? withTagElements(parsed, content, (text) => parser.parse(text, 'md'))
-      : parsed;
-  }
-
-  private async finishTree(
-    root: MdastRoot,
-    format: SourceFormat,
-    filePath: string | undefined
-  ): Promise<MdastRoot> {
-    const tree = await this.options.parser.run(
-      markFlowElements(root) as MdastRoot,
-      format,
-      filePath
-    );
-    return renameFootnotes(tree, this.footnoteLabels) as MdastRoot;
+    const inner: Scope = { ...scope, text, preformatted: false };
+    this.readImports(root, inner);
+    return toFlow(await this.processAll(root.children, inner));
   }
 
   private async parse(
-    content: string,
-    format: SourceFormat,
+    markdown: string,
+    format: 'md' | 'mdx',
     scope: Scope
   ): Promise<MdastNode[]> {
-    const text = dedent(content);
-    const tree = inlineReferences(
-      await this.parseTree(text, format, scope.filePath)
+    const { filePath, compiler } = scope;
+    return this.processParsed(
+      await this.options.reader.parse(
+        dedent(markdown),
+        format,
+        filePath,
+        compiler
+      ),
+      {
+        ...scope,
+        bindings: new Map(scope.bindings),
+        partials: new Map(scope.partials),
+      }
     );
-    const inner: Scope = {
-      ...scope,
-      content: text,
-      bindings: new Map(scope.bindings),
-      partials: new Map(scope.partials),
-      allowHtml: scope.allowHtml || format === 'md',
-      preformatted: false,
-    };
-    this.readImports(tree, inner);
-    return toFlow(await this.processAll(tree.children, inner));
   }
 
   private readImports(tree: MdastRoot, scope: Scope): void {
+    const { files } = this.options;
+    const { bindings, partials, filePath } = scope;
+    const load = (request: string): unknown => files.require(request, filePath);
+    if (!bindings.has('require')) {
+      bindings.set('require', () => load);
+    }
     for (const node of tree.children) {
-      if (node.type === 'mdxjsEsm') {
-        for (const { local, source } of readEsm(node, scope.bindings)) {
-          if (/\.mdx?$/i.test(source)) {
-            scope.partials.set(
-              local,
-              this.resolveImport('partial', source, scope.filePath)
-            );
-          } else if (isJsonFile(source)) {
-            scope.bindings.set(local, () =>
-              this.jsonReader(scope.filePath)(source)
-            );
+      if (node.type !== 'mdxjsEsm') {
+        continue;
+      }
+      for (const { local, imported, source } of readEsm(node, bindings)) {
+        if (/\.mdx?$/i.test(source) && !source.includes('!')) {
+          if (imported === 'default') {
+            partials.set(local, files.resolve(source, filePath));
           }
+        } else if (source === '@docusaurus/useBaseUrl') {
+          bindings.set(local, () => files.withBaseUrl);
+        } else {
+          bindings.set(local, () => {
+            const loaded = load(source) as Record<string, unknown>;
+            // All of a JSON file is its default export.
+            return imported === 'default' && /\.json$/i.test(source)
+              ? (loaded.default ?? loaded)
+              : loaded[imported];
+          });
         }
       }
     }
-  }
-
-  /** Read the JSON files that one file imports or requires. */
-  private jsonReader(importer: string | undefined): JsonReader {
-    return (source) => {
-      const fail = (problem: string): never => {
-        this.unsupported(problem);
-        throw new NotStaticError(problem);
-      };
-      const file = this.resolveImport('JSON file', source, importer);
-      if ('problem' in file) {
-        return fail(file.problem);
-      }
-      this.dependencies.add(file.path);
-      try {
-        // Rules read attributes synchronously.
-        return fs.readJsonSync(file.path);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-          throw error;
-        }
-        return fail(
-          `JSON file not found: ${path.relative(this.page.siteDir, file.path)}`
-        );
-      }
-    };
-  }
-
-  private resolveImport(
-    kind: 'partial' | 'JSON file',
-    source: string,
-    importer: string | undefined
-  ): ImportedFile {
-    const { siteDir } = this.page;
-    const aliases = Object.entries({
-      '@site': '.',
-      ...this.options.source.aliases,
-    })
-      .map(([name, target]) => ({ name, dir: path.resolve(siteDir, target) }))
-      .sort((left, right) => right.name.length - left.name.length);
-
-    let resolved: string | undefined;
-    if (/^\.{1,2}\//.test(source)) {
-      resolved = importer && path.resolve(path.dirname(importer), source);
-    } else {
-      const alias = aliases.find(({ name }) =>
-        source.startsWith(`${name.replace(/\/$/, '')}/`)
-      );
-      resolved =
-        alias &&
-        path.resolve(
-          alias.dir,
-          source.slice(alias.name.replace(/\/$/, '').length + 1)
-        );
-    }
-    if (!resolved) {
-      return { problem: `unresolved ${kind} "${source}"` };
-    }
-    const file = resolved;
-    const allowed = aliases.some(({ dir }) => {
-      const relative = path.relative(dir, file);
-      return !relative.startsWith('..') && !path.isAbsolute(relative);
-    });
-    return allowed
-      ? { path: file }
-      : {
-          problem: `${kind} "${source}" is outside the site directory and the configured aliases`,
-        };
   }
 
   private async includePartial(
     node: MdastNode,
-    partial: ImportedFile,
+    filePath: string,
     scope: Scope
   ): Promise<MdastNode[]> {
-    if ('problem' in partial) {
-      return this.unresolvedPartial(node, partial.problem, scope);
-    }
-    const { markdownConfig, admonitionKeywords } = this.options;
-    const filePath = partial.path;
-    if (!(await fs.pathExists(filePath))) {
-      return this.unresolvedPartial(
-        node,
-        `partial not found: ${path.relative(this.page.siteDir, filePath)}`,
-        scope
-      );
-    }
-    this.dependencies.add(filePath);
-    const { frontMatter, content: body } = await originalParseFrontMatter(
-      markdownConfig
-    )({
-      filePath,
-      fileContent: await fs.readFile(filePath, 'utf8'),
-      defaultParseFrontMatter: DEFAULT_PARSE_FRONT_MATTER,
-    });
-    const content = preprocessSource(
-      body,
-      filePath,
-      markdownConfig,
-      admonitionKeywords
-    );
+    const { compilers, reader } = this.options;
+    const file = await reader.readPartial(filePath);
     const props = {
       ...this.attributesOf(node, scope),
       children: new RenderedNodes(await this.childrenOf(node, scope)),
     };
-    const inner: Scope = {
+    const bindings = this.bindingsFor(file.frontMatter);
+    bindings.set('props', () => props);
+    return this.processParsed(file, {
+      ...scope,
       filePath,
-      content,
-      bindings: new Map<string, () => unknown>([
-        ['frontMatter', (): unknown => frontMatter],
-        ['props', (): unknown => props],
-        [JSON_READER, (): JsonReader => this.jsonReader(filePath)],
-      ]),
+      compiler: compilers.forFile(filePath),
+      bindings,
       partials: new Map(),
-      allowHtml: false,
-      preformatted: false,
       depth: scope.depth + 1,
-    };
-    const tree = inlineReferences(
-      await this.parseTree(
-        content,
-        getSourceFormat(filePath, frontMatter, markdownConfig?.format),
-        filePath
-      )
-    );
-    this.readImports(tree, inner);
-    return toFlow(await this.processAll(tree.children, inner));
-  }
-
-  private unresolvedPartial(
-    node: MdastNode,
-    problem: string,
-    scope: Scope
-  ): Promise<MdastNode[]> {
-    this.unsupported(problem);
-    return this.keepsUnknown
-      ? this.keepElement(node, scope)
-      : Promise.resolve([]);
+    });
   }
 
   private contextFor(scope: Scope): SourceContext {
@@ -628,7 +404,7 @@ export class SourceDocument {
         if (!(error instanceof NotStaticError)) {
           throw error;
         }
-        this.options.logger.debug(
+        this.page.logger.debug(
           `${this.page.routePath}: attribute ${name} of <${String(node.name)}> is not static (${error.message})`
         );
         return undefined;
@@ -692,16 +468,28 @@ export class SourceDocument {
       );
     }
     const result: MdastNode[] = [];
+    let line: MdastNode[] = [];
+    let end: { line: number; column: number } | undefined;
     for (const node of nodes) {
       const processed = await this.processNode(node, scope);
-      // A block of its own stays one, also when it becomes a link or text.
       const isBlock =
         !isInParagraph &&
         !scope.preformatted &&
         (node.type === 'mdxJsxFlowElement' ||
           node.type === 'mdxFlowExpression');
-      result.push(...(isBlock ? toFlow(processed) : processed));
+      const start = node.position?.start;
+      // A block of its own stays one, also when it becomes a link or text. But
+      // MDX makes separate blocks of a line that only has JSX, `<A /> <B />`.
+      if (isBlock && end && start?.line === end.line) {
+        line.push(...(start.column > end.column ? [textNode(' ')] : []));
+      } else {
+        result.push(...toFlow(line));
+        line = [];
+      }
+      end = isBlock ? node.position?.end : undefined;
+      (isBlock ? line : result).push(...processed);
     }
+    result.push(...toFlow(line));
     return result;
   }
 
@@ -735,8 +523,6 @@ export class SourceDocument {
       case 'mdxJsxFlowElement':
       case 'mdxJsxTextElement':
         return this.processElement(node as MdxJsxElement, scope);
-      case 'containerDirective':
-        return this.processDirective(node, scope);
       case 'paragraph': {
         const [only, ...split] = toFlow(
           await this.processAll(node.children ?? [], scope, true)
@@ -749,9 +535,7 @@ export class SourceDocument {
           : [only, ...split];
       }
       case 'heading': {
-        const children = withoutHeadingId(
-          tidyPhrasing(await this.inlineChildren(node, scope))
-        );
+        const children = tidyPhrasing(await this.inlineChildren(node, scope));
         return children.length > 0 ? [{ ...node, children }] : [];
       }
       case 'tableCell':
@@ -767,9 +551,9 @@ export class SourceDocument {
         return [
           {
             ...node,
-            // The metastring is for the renderer; `js{1,3}` is `js`.
+            // The rest is for the renderer, also in `js{1,3}`.
             lang: String(node.lang ?? '').replace(/\{.*$/, '') || null,
-            meta: null,
+            meta: FENCE_TITLE.exec(String(node.meta ?? ''))?.[0] ?? null,
           },
         ];
       case 'link':
@@ -783,16 +567,13 @@ export class SourceDocument {
         if (children.length === 0 && node.type !== 'link') {
           return [];
         }
-        return [
-          this.withResolvedUrl(
-            { ...node, children: nestable(node.type, children) },
-            scope
-          ),
-        ];
+        return this.withFileUrl(
+          { ...node, children: nestable(node.type, children) },
+          scope
+        );
       }
       case 'image':
-      case 'definition':
-        return [this.withResolvedUrl(node, scope)];
+        return this.withFileUrl(node, scope);
       default: {
         if (!node.children) {
           return [node];
@@ -812,28 +593,22 @@ export class SourceDocument {
     }
   }
 
-  /** Resolve links to files next to the file they were written in. */
-  private withResolvedUrl(node: MdastNode, scope: Scope): MdastNode {
-    if (typeof node.url !== 'string') {
-      return node;
+  /** Give a Markdown image or link to a file the URL of the built file. */
+  private withFileUrl(node: MdastNode, scope: Scope): MdastNode[] {
+    const required = node.data?.requiredFile;
+    if (!required) {
+      return [node];
     }
-    const resolved = this.options.resolveFileUrl(
-      node.url,
-      scope.filePath,
-      node.type === 'image' ? 'image' : 'link'
-    );
-    if ('problem' in resolved) {
-      this.unsupported(resolved.problem);
-      return this.keepsUnknown ? keep(node) : node;
+    const { default: url } = this.options.files.require(
+      required.file,
+      scope.filePath
+    ) as { default: string };
+    if (url) {
+      return [{ ...node, url: `${url}${required.suffix}` }];
     }
-    if ('inlinedImage' in resolved) {
-      this.dependencies.add(resolved.inlinedImage);
-      return textNode(String(node.alt ?? ''));
-    }
-    if (resolved.file) {
-      this.dependencies.add(resolved.file);
-    }
-    return resolved.url === node.url ? node : { ...node, url: resolved.url };
+    return node.type === 'image'
+      ? [textNode(String(node.alt))]
+      : (node.children ?? []);
   }
 
   private processHtml(node: MdastNode, scope: Scope): MdastNode[] {
@@ -843,16 +618,20 @@ export class SourceDocument {
     if (value === '') {
       return [];
     }
+    this.assertNoLlmsTag(value, scope);
     if (/^<br\s*\/?>$/i.test(value)) {
       return [{ type: 'break' }];
-    }
-    const tag = /^<\/?(?<name>[a-z][\w-]*)/i.exec(value)?.groups?.name;
-    if (!scope.allowHtml) {
-      this.unsupported(`raw HTML in a CommonMark file (<${tag ?? '!'}>)`);
     }
     // A single tag inside a line is a node of its own, e.g. `a <b>c</b>`.
     const inline = !value.includes('\n') && /^<[^<>]*>$/.test(value);
     return [{ type: 'html', value, data: { inline } }];
+  }
+
+  /** Whoever applies the tags leaves none, so nobody does. */
+  private assertNoLlmsTag(html: string, scope: Scope): void {
+    if (hasLlmsTag(html)) {
+      throw new UnhandledTagError(toMessageRelativeFilePath(scope.filePath));
+    }
   }
 
   private renderValue(value: unknown, scope: Scope): MdastNode[] {
@@ -891,13 +670,13 @@ export class SourceDocument {
       if (!(error instanceof NotStaticError)) {
         throw error;
       }
-      this.unsupported(`expression {${describeExpression(node)}}`);
+      this.unhandled.add(`{${describeExpression(node)}}`);
       // As `html` it is written out unescaped, also as part of code.
       return this.keepsUnknown
         ? [
             keep({
               type: 'html',
-              value: expressionText(node, scope.content),
+              value: expressionText(node, scope.text),
               data: { inline: node.type === 'mdxTextExpression' },
             }),
           ]
@@ -905,105 +684,42 @@ export class SourceDocument {
     }
   }
 
-  private async processDirective(
-    node: MdastNode,
-    scope: Scope
-  ): Promise<MdastNode[]> {
-    const children = [...(node.children ?? [])];
-    const label = children[0]?.data?.directiveLabel
-      ? children.shift()
-      : undefined;
-    if (this.options.admonitionKeywords.includes(String(node.name))) {
-      const attribute = (name: string, value: unknown): MdastNode => ({
-        type: 'mdxJsxAttribute',
-        name,
-        value,
-      });
-      const titleText = label
-        ? markdownNodeText(label)
-        : node.attributes?.title;
-      return this.processElement(
-        {
-          type: 'mdxJsxFlowElement',
-          name: 'Admonition',
-          attributes: [
-            attribute('type', node.name),
-            ...(titleText ? [attribute('title', titleText)] : []),
-          ],
-          children,
-          data: label
-            ? { admonitionTitle: await this.inlineChildren(label, scope) }
-            : {},
-        },
-        scope
-      );
-    }
-
-    // Not an admonition: keep the author's fences as text.
-    const start = node.position?.start?.offset;
-    const opening =
-      typeof start === 'number' && scope.content.startsWith(':::', start)
-        ? (scope.content.slice(start).split('\n', 1)[0] ?? '').trim()
-        : `:::${String(node.name)}`;
-    const line = (value: string): MdastNode => ({
-      type: 'paragraph',
-      children: [textNode(value)],
-    });
-    return [
-      line(opening),
-      ...toFlow(await this.processAll(children, scope)),
-      line(/^:+/.exec(opening)?.[0] ?? ':::'),
-    ];
-  }
-
   private async processElement(
     node: MdxJsxElement,
     scope: Scope
   ): Promise<MdastNode[]> {
-    const { visibilityTags } = this.options;
-    if (node.name === null || (visibilityTags && isLlmsOnly(node))) {
+    const { name } = node;
+    if (name === null) {
       return this.childrenOf(node, scope);
     }
-    if (visibilityTags && isLlmsIgnore(node)) {
-      return [];
-    }
-    const { name } = node;
+    this.assertNoLlmsTag(`<${name}`, scope);
     const inner: Scope = { ...scope, depth: scope.depth + 1 };
-    const { components = {} } = this.options.source;
+    const { components } = this.options;
     const rule = Object.prototype.hasOwnProperty.call(components, name)
       ? components[name]
       : undefined;
-    if (rule === 'remove') {
-      return [];
-    }
-    if (rule === 'unwrap') {
-      return this.childrenOf(node, inner);
-    }
-    if (rule) {
-      let result: ComponentHandlerResult;
-      try {
-        result = await rule(node, this.contextFor(scope));
-        if (typeof result !== 'string') {
-          (Array.isArray(result) ? result : [result ?? textNode('')]).forEach(
-            assertNode
-          );
+    switch (rule) {
+      case 'keep':
+        return this.keepElement(node, inner);
+      case 'remove':
+        return [];
+      case 'unwrap':
+        return this.childrenOf(node, inner);
+      case undefined:
+        break;
+      default: {
+        const result = await this.runRule(rule, node, scope);
+        if (result !== undefined) {
+          return this.acceptHandlerResult(node, result, inner);
         }
-      } catch (error) {
-        throw new Error(
-          `component <${name}>: ${error instanceof Error ? error.message : String(error)}`
-        );
-      }
-      if (result !== undefined) {
-        return this.acceptHandlerResult(node, result, inner);
       }
     }
 
-    const partial = scope.partials.get(name);
-    if (partial) {
-      return this.includePartial(node, partial, scope);
-    }
-    if (name === 'Admonition') {
-      return convertAdmonition(node, this.contextFor(scope));
+    if (scope.partials.has(name)) {
+      const file = scope.partials.get(name);
+      return file
+        ? this.includePartial(node, file, scope)
+        : this.unknownElement(node, inner);
     }
     if (name === 'Head') {
       return [];
@@ -1011,25 +727,53 @@ export class SourceDocument {
     if (name === 'Fragment' || name === 'React.Fragment') {
       return this.childrenOf(node, inner);
     }
-    const converted = await convertHtmlElement(node, this.contextFor(scope));
-    if (converted) {
-      return converted;
-    }
+    const ctx = this.contextFor(scope);
+    const [convertBuiltIn, label = ''] = BUILT_IN_RULES.get(name) ?? [];
+    const attributes = ctx.attributes(node);
+    // A label made of JSX would be lost.
+    const isReadable =
+      !(label in attributes) || attributes[label] !== undefined;
+    return (
+      (isReadable && (await convertBuiltIn?.(node, ctx))) ||
+      (await convertHtmlElement(node, ctx)) ||
+      this.unknownElement(node, inner)
+    );
+  }
 
-    return this.unknownElement(node, inner);
+  private async runRule(
+    rule: ComponentHandler,
+    node: MdxJsxElement,
+    scope: Scope
+  ): Promise<ComponentHandlerResult> {
+    try {
+      const result = await rule(node, this.contextFor(scope));
+      if (typeof result !== 'string') {
+        (Array.isArray(result) ? result : [result ?? textNode('')]).forEach(
+          assertNode
+        );
+      }
+      return result;
+    } catch (error) {
+      if (error instanceof UnhandledTagError) {
+        throw error;
+      }
+      throw new Error(
+        `component <${node.name}>: ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
   }
 
   /** Whether JSX that nothing handles stays in the Markdown. */
   private get keepsUnknown(): boolean {
-    return (this.options.source.unknownComponents ?? 'keep') === 'keep';
+    return ['keep', 'throw'].includes(this.options.unknownComponents);
   }
 
   private unknownElement(node: MdastNode, scope: Scope): Promise<MdastNode[]> {
-    this.unsupported(`component <${String(node.name)}>`);
     if (this.keepsUnknown) {
+      this.unhandled.add(`<${node.name}>`);
       return this.keepElement(node, scope);
     }
-    return this.options.source.unknownComponents === 'remove'
+    return this.options.unknownComponents === 'remove'
       ? Promise.resolve([])
       : this.childrenOf(node, scope);
   }
@@ -1048,12 +792,42 @@ export class SourceDocument {
       keep({
         ...node,
         type: inline ? 'mdxJsxTextElement' : 'mdxJsxFlowElement',
-        attributes: writtenAttributes(node),
+        attributes: writtenAttributes(node).map((attribute) =>
+          this.withValue(attribute, scope)
+        ),
         children: inline
           ? tidyPhrasing(toPhrasing(children), { trim: false })
           : toFlow(children),
       }),
     ];
+  }
+
+  /** Names mean nothing outside the file, so write what they stand for. */
+  private withValue(attribute: MdastNode, scope: Scope): MdastNode {
+    const expression = attribute.value as MdastNode | string | null | undefined;
+    if (
+      typeof expression !== 'object' ||
+      !expression ||
+      !usesNames(expression)
+    ) {
+      return attribute;
+    }
+    let value: unknown;
+    try {
+      value = evaluateExpressionNode(expression, scope.bindings);
+    } catch (error) {
+      if (!(error instanceof NotStaticError)) {
+        throw error;
+      }
+    }
+    if (typeof value === 'string') {
+      return { ...attribute, value };
+    }
+    const json =
+      value instanceof RenderedNodes ? undefined : JSON.stringify(value);
+    return json === undefined || json.length > MAX_ATTRIBUTE_LENGTH
+      ? attribute
+      : { ...attribute, value: { ...expression, value: json } };
   }
 
   private async acceptHandlerResult(
@@ -1064,20 +838,19 @@ export class SourceDocument {
     if (result === null) {
       return [];
     }
-    const inline = node.type === 'mdxJsxTextElement';
     if (typeof result === 'string') {
       const nodes = await this.parse(result, 'md', scope);
       const [only] = nodes;
-      return inline && nodes.length === 1 && only?.type === 'paragraph'
+      return node.type === 'mdxJsxTextElement' &&
+        nodes.length === 1 &&
+        only?.type === 'paragraph'
         ? (only.children ?? [])
         : nodes;
     }
-    const nodes = Array.isArray(result) ? result : [result];
     const processed: MdastNode[] = [];
-    for (const item of nodes) {
+    for (const item of Array.isArray(result) ? result : [result]) {
       if (item === node) {
-        // Returned untouched: the same as "not handled".
-        processed.push(...(await this.unknownElement(node, scope)));
+        processed.push(...(await this.keepElement(node, scope)));
       } else if (containsMdx(item) || item.type === 'root') {
         processed.push(...(await this.processNode(item, scope)));
       } else {

@@ -4,45 +4,42 @@
  * This source code is licensed under the MIT license found in the
  * LICENSE file in the root directory of this source tree.
  */
-import {
-  admonitionTitleToDirectiveLabel,
-  escapeMarkdownHeadingIds,
-  unwrapMdxCodeBlocks,
-} from '@docusaurus/utils';
+import { DEFAULT_PARSE_FRONT_MATTER } from '@docusaurus/utils';
+import remarkMath from 'remark-math';
 
-import { DEFAULT_ADMONITION_KEYWORDS } from '../transformation/source/parser';
-import { createTextFinder } from '../visibility/find-texts';
-import { hideFromMetadata } from '../visibility/front-matter';
-import { parseMarker, readTaggedFile } from '../visibility/hide';
-import { preprocessMapped } from '../visibility/mapped-text';
+import { withLlmsTags } from '..';
+import { createTestSite, siteConfig } from './source-test-site';
 
-import type { SiteMarkdownConfig } from '../types';
-import type { HideMode } from '../visibility/hide';
+import type { PageOptions, TestSite } from './source-test-site';
+import type { MarkdownConfig } from '@docusaurus/types';
 
-const settings = {
-  siteDir: '/site',
-  markdown: { format: 'mdx' } as SiteMarkdownConfig,
-  admonitionKeywords: [],
-};
+type SiteMarkdown = Partial<MarkdownConfig>;
 
-function hide(
-  text: string,
-  mode: HideMode = 'comment',
-  file = 'docs/page.mdx',
-  frontMatter: Record<string, unknown> = {}
-): string {
-  const tagged = readTaggedFile(
-    { filePath: `/site/${file}`, text, frontMatter },
-    settings
-  );
-  return tagged ? tagged.hide(mode) : text;
-}
+/** The text that Docusaurus compiles for the site. */
+const onSite = (
+  fileContent: string,
+  {
+    file = 'docs/page.mdx',
+    markdown = {},
+  }: { file?: string; markdown?: SiteMarkdown } = {}
+): string =>
+  withLlmsTags(siteConfig({ markdown }).markdown).preprocessor({
+    filePath: `/site/${file}`,
+    fileContent,
+  });
+
+/** The text that Docusaurus takes titles, excerpts and tags from. */
+const inMetadata = async (
+  fileContent: string,
+  markdown: SiteMarkdown = {}
+): Promise<{ frontMatter: Record<string, unknown>; content: string }> =>
+  withLlmsTags(siteConfig({ markdown }).markdown).parseFrontMatter({
+    filePath: '/site/docs/page.mdx',
+    fileContent,
+    defaultParseFrontMatter: DEFAULT_PARSE_FRONT_MATTER,
+  });
 
 const lines = (...text: string[]): string => `${text.join('\n')}\n`;
-
-/** Markers with a short name instead of an id. */
-const withMarkers = (text: string, file?: string): string =>
-  hide(text, 'marker', file).replace(/(?<=data-llms="\w+-)[\da-f]+/g, 'ID');
 
 const cases: [string, string, string][] = [
   [
@@ -317,12 +314,12 @@ const cases: [string, string, string][] = [
   ],
 ];
 
-describe('visibility tags in a source file', () => {
-  it.each(cases)('applies them for %s', (_name, source, expected) => {
-    expect(hide(source)).toBe(expected);
-    expect(hide(source)).not.toMatch(/secret|geheim/i);
-    expect(hide(source, 'marker')).not.toMatch(/secret|geheim/i);
-    expect(hide(source, 'blank')).not.toMatch(/secret|geheim/i);
+describe('withLlmsTags on the site', () => {
+  it.each(cases)('applies the tags for %s', async (_name, source, expected) => {
+    expect(onSite(source)).toBe(expected);
+    expect(onSite(source)).not.toMatch(/secret|geheim/i);
+    const { content } = await inMetadata(source);
+    expect(content).not.toMatch(/secret|geheim|\{\/\*/i);
   });
 
   it.each([
@@ -330,60 +327,25 @@ describe('visibility tags in a source file', () => {
     ['tags in code only', '`<llms-only>`\n\n```\n</llms-ignore>\n```\n'],
     ['another tag', '<llms-other />\n'],
   ])('leaves a file with %s alone', (_name, source) => {
-    expect(hide(source)).toBe(source);
-  });
-
-  it('marks blocks and spans with ids that say nothing', () => {
-    const source =
-      '<llms-only>\n\nx\n\n</llms-only>\n\na <llms-ignore>b</llms-ignore> <llms-only>c</llms-only>\n';
-    expect(withMarkers(source)).toBe(
-      '<template data-llms="only-ID-0"/>\n\na <template data-llms="start-ID-0"/>b<template data-llms="end-ID-0"/> <template data-llms="only-ID-1"/>\n'
-    );
-    const value = /(?<=data-llms=")[^"]+/.exec(hide(source, 'marker'))?.[0];
-    expect(parseMarker(value)).toEqual({
-      kind: 'only',
-      fileId: expect.stringMatching(/^[\da-f]{12}$/) as string,
-      index: 0,
-    });
+    expect(onSite(source)).toBe(source);
   });
 
   it('keeps the ids of headings', () => {
-    expect(withMarkers('## Shared <llms-only>x</llms-only>\n')).toBe(
-      '## Shared<template data-llms="only-ID-0"/>\n'
-    );
-    expect(withMarkers('## A <llms-only>x</llms-only> B\n')).toBe(
-      '## A <template data-llms="only-ID-0"/>B\n'
-    );
-    expect(hide('## A <llms-ignore>x</llms-ignore> B\n')).toBe('## A x B\n');
+    expect(onSite('## Shared <llms-only>x</llms-only>\n')).toBe('## Shared\n');
+    expect(onSite('## A <llms-only>x</llms-only> B\n')).toBe('## A B\n');
+    expect(onSite('## A <llms-ignore>x</llms-ignore> B\n')).toBe('## A x B\n');
   });
 
-  it('marks CommonMark files with HTML that is not a paragraph', () => {
-    const source =
-      '<llms-only>\n\nx\n\n</llms-only>\n\na <llms-only>b</llms-only> <b>{c}</b>\n';
-    const frontMatter = { mdx: { format: 'md' } };
+  it.each([
+    ['front matter', { file: 'a.mdx' }, '---\nmdx:\n  format: md\n---\n\n'],
+    ['the site', { file: 'a.md', markdown: { format: 'detect' as const } }, ''],
+  ])('applies them in CommonMark set by %s', (_name, options, start) => {
     expect(
-      hide(source, 'marker', 'a.md', frontMatter).replace(
-        /-[\da-f]{12}-/g,
-        '-ID-'
+      onSite(
+        `${start}<llms-only>\n\nx\n\n</llms-only>\n\na <llms-only>b</llms-only> <b>{c}</b> <LLMS-IGNORE>d</LLMS-IGNORE>\n`,
+        options
       )
-    ).toBe(
-      '<?llms?><template data-llms="only-ID-0"></template>\n\na <template data-llms="only-ID-1"></template><b>{c}</b>\n'
-    );
-    expect(hide(source, 'comment', 'a.md', frontMatter)).toBe(
-      '\n\na <b>{c}</b>\n'
-    );
-  });
-
-  it('gives every version of a file its own id', () => {
-    const id = (text: string, file: string): string | undefined =>
-      readTaggedFile(
-        { filePath: `/site/${file}`, text, frontMatter: {} },
-        settings
-      )?.id;
-    const text = '<llms-only>x</llms-only>';
-    expect(id(text, 'a.mdx')).toBe(id(`\uFEFF${text}`, 'a.mdx'));
-    expect(id(text, 'a.mdx')).not.toBe(id(text, 'b.mdx'));
-    expect(id(text, 'a.mdx')).not.toBe(id(`${text} `, 'a.mdx'));
+    ).toBe(`${start}\n\na <b>{c}</b> d\n`);
   });
 
   it.each([
@@ -422,8 +384,9 @@ describe('visibility tags in a source file', () => {
       'A[^1]\n\n<llms-only>\n\n[^1]: x\n\n</llms-only>\n',
       /docs\/page\.mdx:5:1: footnote \[\^1\]/,
     ],
-  ])('names the place of %s', (_name, source, message) => {
-    expect(() => hide(source)).toThrow(message);
+  ])('names the place of %s', async (_name, source, message) => {
+    expect(() => onSite(source)).toThrow(message);
+    await expect(inMetadata(source)).rejects.toThrow(message);
   });
 
   it.each([
@@ -435,106 +398,169 @@ describe('visibility tags in a source file', () => {
     ['not opened', 'Text </llms-only>\n', /page\.md:1:6: <\/llms-only> closes/],
   ])('names the place of a CommonMark tag %s', (_name, source, message) => {
     expect(() =>
-      hide(source, 'comment', 'docs/page.md', { mdx: { format: 'md' } })
+      onSite(source, { file: 'docs/page.md', markdown: { format: 'md' } })
     ).toThrow(message);
   });
-});
 
-describe('preprocessMapped', () => {
-  it('changes a text like Docusaurus does', () => {
-    const source = lines(
-      '# A {#a}',
-      '',
-      '```mdx-code-block',
-      '<Tabs>',
-      '```',
-      '',
-      '````mdx-code-block',
-      '```js',
-      'x',
-      '```',
-      '````',
-      '',
-      ':::note Zoë title',
-      '',
-      'x {#not-an-id}',
-      '',
-      ':::',
-      '',
-      '> :::tip[Label]',
-      '> :::',
-      '',
-      '## B {/* c */} {#b}'
-    );
-    for (const text of [source, source.replace(/\n/g, '\r\n')]) {
-      const keywords = [...DEFAULT_ADMONITION_KEYWORDS];
-      const mapped = preprocessMapped(text, undefined, keywords);
-      expect(mapped.text).toBe(
-        admonitionTitleToDirectiveLabel(
-          escapeMarkdownHeadingIds(unwrapMdxCodeBlocks(text)),
-          keywords
+  it('names the place in the file, whatever Docusaurus rewrites before it', () => {
+    expect(() =>
+      onSite(
+        lines(
+          '# A {#a}',
+          '',
+          '```mdx-code-block',
+          '<Tabs>',
+          '```',
+          '',
+          '```mdx-code-block',
+          '</Tabs>',
+          '```',
+          '',
+          ':::note Zoë title',
+          '',
+          '<llms-only x>y</llms-only>',
+          '',
+          ':::'
         )
-      );
-      expect(text.charAt(mapped.toOriginal(mapped.text.indexOf('Zoë')))).toBe(
-        'Z'
-      );
-    }
-  });
-});
-
-describe('hideFromMetadata', () => {
-  const read = async (fileContent: string): Promise<string> => {
-    const markdown = {} as SiteMarkdownConfig;
-    hideFromMetadata(markdown, { ...settings, markdown });
-    // A second instance of the plugin must not wrap it twice.
-    hideFromMetadata(markdown, { ...settings, markdown });
-    const { content } = await markdown.parseFrontMatter!({
-      filePath: '/site/docs/page.mdx',
-      fileContent,
-      defaultParseFrontMatter: () =>
-        Promise.resolve({ frontMatter: {}, content: fileContent }),
-    });
-    return content;
-  };
-
-  it('removes the tags from what titles and excerpts are read from', async () => {
-    await expect(
-      read(
-        '# Title <llms-only>secret</llms-only>\n\n<llms-only>secret</llms-only>\n\nA <llms-ignore>b</llms-ignore> c\n'
       )
-    ).resolves.toBe('# Title\n\n\nA b c');
+    ).toThrow(/docs\/page\.mdx:13:1: /);
   });
 
-  it('leaves other files and files with errors alone', async () => {
-    await expect(read('x')).resolves.toBe('x');
-    await expect(read('<llms-only>')).resolves.toBe('<llms-only>');
+  it('runs the hooks of the site after the tags are gone', async () => {
+    const markdown: SiteMarkdown = {
+      preprocessor: ({ fileContent }) => `${fileContent}!`,
+      parseFrontMatter: async (params) => {
+        const { content } = await params.defaultParseFrontMatter(params);
+        return { frontMatter: { title: 'Own' }, content };
+      },
+    };
+    const source = 'a <llms-only>b</llms-only>';
+    expect(onSite(source, { markdown })).toBe('a {/* */}!');
+    await expect(inMetadata(source, markdown)).resolves.toEqual({
+      frontMatter: { title: 'Own' },
+      content: 'a',
+    });
+  });
+
+  it('needs the plugins that add syntax MDX cannot read', () => {
+    const fileContent = '$\\frac{a}{b c}$ <llms-only>d</llms-only>\n';
+    expect(() => onSite(fileContent)).toThrow(
+      /withLlmsTags\(markdown, \{ remark/
+    );
+    expect(
+      withLlmsTags({}, { remarkPlugins: [remarkMath] }).preprocessor({
+        filePath: '/site/a.mdx',
+        fileContent,
+      })
+    ).toBe('$\\frac{a}{b c}$ {/* */}\n');
   });
 });
 
-describe('createTextFinder', () => {
-  it('finds texts of any length in one pass', () => {
-    const find = createTextFinder(['abc', 'bcdefgh', 'needle', 'abc']);
-    expect(find(Buffer.from('xxabcdefghxx'))).toEqual(
-      new Set(['abc', 'bcdefgh'])
+describe('withLlmsTags in the exports', () => {
+  let site: TestSite;
+
+  beforeEach(async () => {
+    site = await createTestSite();
+  });
+  afterEach(() => site.remove());
+
+  const exported = async (
+    source: string,
+    { siteConfig: config, ...options }: PageOptions = {}
+  ): Promise<string> =>
+    (
+      await site.render(source, {
+        ...options,
+        siteConfig: { ...config, markdown: withLlmsTags(config?.markdown) },
+      })
+    ).replace(/^# Source title\n\n?/, '');
+
+  it('applies the opposite of what the site does', async () => {
+    await expect(
+      exported(
+        lines(
+          '<llms-only>For models.</llms-only>',
+          '',
+          '<llms-ignore>',
+          '',
+          '## For people',
+          '',
+          'Hidden. [guide]: x',
+          '',
+          '</llms-ignore>',
+          '',
+          '## Status <llms-only>of the API</llms-only>',
+          '',
+          '- A <llms-ignore>x</llms-ignore> b.',
+          '',
+          '| A <llms-ignore>x</llms-ignore> | <llms-only>B</llms-only> |',
+          '| - | - |',
+          '| 1 | <llms-ignore>2</llms-ignore><llms-only>3</llms-only> |'
+        )
+      )
+    ).resolves.toBe(
+      lines(
+        'For models.',
+        '',
+        '## Status of the API',
+        '',
+        '- A b.',
+        '',
+        '| A | B |',
+        '| - | - |',
+        '| 1 | 3 |'
+      )
     );
-    expect(find(Buffer.from('needl'))).toEqual(new Set());
-    expect(find(Buffer.from('a needle'))).toEqual(new Set(['needle']));
-    expect(createTextFinder([])(Buffer.from('x')).size).toBe(0);
   });
 
-  it('agrees with a plain search', () => {
-    const random = (length: number, seed: number): string =>
-      Array.from({ length }, (_, at) =>
-        'abcd'.charAt(
-          Math.floor((((at + seed) * 2654435761) % 2 ** 32) / 8192) % 4
-        )
-      ).join('');
-    const data = random(5000, 7);
-    const texts = Array.from({ length: 60 }, (_, at) =>
-      at % 2 ? data.slice(at * 70, at * 70 + 4 + at) : random(4 + at, at * 31)
-    );
-    expect(createTextFinder(texts)(Buffer.from(data))).toEqual(
-      new Set(texts.filter((text) => data.includes(text)))
+  it('applies them in CommonMark', async () => {
+    await expect(
+      exported(
+        'A <llms-only>b</llms-only><llms-ignore>c</llms-ignore> {d}.\n\n<llms-ignore>\n\nx\n\n</llms-ignore>\n\n<llms-only>\n\n- *y*\n\n</llms-only>\n\n<llms-only>\nz\n</llms-only>',
+        {
+          sourceFilePath: 'docs/source.md',
+          siteConfig: { markdown: { format: 'detect' } },
+        }
+      )
+    ).resolves.toBe('A b {d}.\n\n- *y*\n\nz\n');
+  });
+
+  it('applies them in partials from anywhere, and keeps their imports', async () => {
+    await expect(
+      exported(
+        'import Part from "@site/snippets/part.mdx";\n\n<llms-only><Part /></llms-only>\n\n[id]\n\n<llms-ignore>\n\n[id]: https://a.b\n\n</llms-ignore>',
+        {
+          files: {
+            'snippets/part.mdx':
+              'Part <llms-only>for models</llms-only><llms-ignore>for people</llms-ignore>.\n',
+          },
+        }
+      )
+    ).resolves.toBe('Part for models.\n\n[id]\n\n[id]: https://a.b\n');
+  });
+
+  it('applies them to the title and the context of hooks', async () => {
+    let content = '';
+    await expect(
+      exported(
+        '# API <llms-only>reference</llms-only><llms-ignore>docs</llms-ignore>\n\nText.',
+        {
+          frontMatter: {},
+          markdown: {
+            transformOutput: (markdown, ctx) => {
+              ({ content } = ctx);
+              return markdown;
+            },
+          },
+        }
+      )
+    ).resolves.toBe('# API reference\n\nText.\n');
+    expect(content.trim()).toBe('# API reference\n\nText.');
+  });
+
+  it('fails for tags that nothing handles', async () => {
+    await expect(site.run('a <llms-only>b</llms-only>')).rejects.toThrow(
+      /docs\/source\.mdx[\s\S]*markdown: withLlmsTags\(/
     );
   });
 });

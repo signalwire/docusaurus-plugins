@@ -7,32 +7,15 @@
 
 import type {
   ComponentHandler,
-  MdastNode,
+  MarkdownOptions,
   RenderPage,
-  SourceOptions,
   TransformOutput,
 } from '@signalwire/docusaurus-plugin-llms-txt/public';
 
 /**
- * How this site turns its own components and pages into Markdown for
- * `markdown.contentSource: 'source'`. See
+ * How this site turns its own components and pages into Markdown. See
  * docs/llms-source-markdown.mdx for a page that uses every hook.
  */
-
-/** `<TabItem>`: the label as a line of its own, then the content. */
-const TabItem: ComponentHandler = async (node, ctx) => {
-  const { label, value } = ctx.attributes(node);
-  const title: MdastNode = {
-    type: 'paragraph',
-    children: [
-      {
-        type: 'strong',
-        children: [{ type: 'text', value: String(label ?? value) }],
-      },
-    ],
-  };
-  return [title, ...(await ctx.children(node))];
-};
 
 /** Returning a string is enough when there are no children to keep. */
 const EndpointExample: ComponentHandler = (node, ctx) => {
@@ -82,12 +65,11 @@ const transformOutput: TransformOutput = (markdown, ctx) =>
     ? `${markdown}\nThis page describes one endpoint of the example API.\n`
     : markdown;
 
-const llmsSource: SourceOptions = {
+const llmsSource: MarkdownOptions = {
   components: {
-    Tabs: 'unwrap',
-    TabItem,
     EndpointExample,
     Highlight: 'unwrap',
+    LlmOnlyChart: () => 'LLM_ONLY_CHART as text.',
   },
   renderPage,
   transformOutput,

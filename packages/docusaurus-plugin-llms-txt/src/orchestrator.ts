@@ -5,23 +5,23 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-import { CacheManager } from './cache/cache';
 import {
   analyzeCacheStrategy,
   validateCliContext,
-} from './cache/cache-strategy';
-import { collectAllAttachments } from './config';
-import { setupDirectories, buildSiteUrl } from './filesystem/paths';
-import { generateOutputFiles } from './generation/output-generator';
-import { AttachmentProcessor } from './processing/attachment-processor';
-import { coordinateProcessing } from './processing/processing-coordinator';
+} from './cache/cache-strategy.js';
+import { CacheManager } from './cache/cache.js';
+import { collectAllAttachments } from './config/index.js';
+import { setupDirectories } from './filesystem/paths.js';
+import { generateOutputFiles } from './generation/output-generator.js';
+import { AttachmentProcessor } from './processing/attachment-processor.js';
+import { coordinateProcessing } from './processing/processing-coordinator.js';
 
-import type { ProcessedAttachment } from './processing/attachment-processor';
+import type { ProcessedAttachment } from './processing/attachment-processor.js';
 import type {
   ProcessingConfig,
   ProcessingResult,
   CachedRouteInfo,
-} from './types';
+} from './types/index.js';
 import type { RouteConfig } from '@docusaurus/types';
 
 /**
@@ -40,7 +40,6 @@ export async function orchestrateProcessing(
 
   // Setup infrastructure
   const directories = setupDirectories(siteDir, config, outDir);
-  const siteUrl = siteConfig ? buildSiteUrl(siteConfig) : '';
   const cacheManager = new CacheManager(
     siteDir,
     generatedFilesDir,
@@ -51,41 +50,28 @@ export async function orchestrateProcessing(
   );
   const cache = await cacheManager.loadCache();
 
-  // Determine processing context and cache strategy
-  const isCliContext = routes.length === 0;
-  const cacheStrategy = analyzeCacheStrategy(
-    cacheManager,
-    cache,
-    config,
-    isCliContext,
-    logger,
-    isCliContext ? undefined : routes.length // Only pass route count for build context
-  );
-
   // Use enhanced cached routes if provided (build-time with metadata)
   let finalCache = cache;
   if (enhancedCachedRoutes) {
-    const previousRoutes = new Map(
-      cacheStrategy.useCache
-        ? cache.routes.map((route) => [route.path, route] as const)
-        : []
-    );
     finalCache = {
       ...cache,
-      // Keep prior hashes/output metadata while refreshing route metadata
-      // supplied by the current Docusaurus build. Without this merge every
-      // postBuild invocation discards the very fields route validation needs.
-      // A cache that is not used must not leak in: its `markdownFile` would
-      // tell the copy button about files this build does not write.
-      routes: enhancedCachedRoutes.map((route) => ({
-        ...previousRoutes.get(route.path),
-        ...route,
-      })),
+      routes: enhancedCachedRoutes,
     };
     logger.debug(
       `Using enhanced cached routes with metadata: ${enhancedCachedRoutes.length} routes`
     );
   }
+
+  // Determine processing context and cache strategy
+  const isCliContext = routes.length === 0;
+  const cacheStrategy = analyzeCacheStrategy(
+    cacheManager,
+    cache, // Use original cache for comparison, not the enhanced one
+    config,
+    isCliContext,
+    logger,
+    isCliContext ? undefined : routes.length // Only pass route count for build context
+  );
 
   logger.info(
     `Cache strategy: ${cacheStrategy.useCache ? 'use cache' : 'rebuild'} (${cacheStrategy.reason})`
@@ -107,12 +93,22 @@ export async function orchestrateProcessing(
     cacheManager,
     directories,
     config,
-    siteUrl,
     cacheStrategy.useCache,
     generatedFilesDir,
     logger,
-    siteConfig
+    siteConfig,
+    processingConfig.build
   );
+
+  if (config.llmsTxt === false) {
+    return {
+      docs: processingResult.docs,
+      processedCount: processingResult.processedCount,
+      cacheUpdated: processingResult.cacheUpdated,
+      llmsTxtPath: '',
+      errors: [],
+    };
+  }
 
   // Build-time callers may supply attachments they already processed. CLI
   // callers do not have that setup phase, so process configured attachments

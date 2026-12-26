@@ -7,7 +7,7 @@
 
 import { toString } from 'mdast-util-to-string';
 
-import type { MdastNode } from '../../types';
+import type { MdastNode, MdxJsxElement } from '../../types/index.js';
 
 const PHRASING_TYPES = new Set([
   'break',
@@ -27,15 +27,27 @@ const PHRASING_TYPES = new Set([
   'textDirective',
 ]);
 
-/** HTML that can stand inside a line, e.g. `<br />` or `</sub>`. */
-const isInlineHtml = (node: MdastNode): boolean =>
-  node.type === 'html' && node.data?.inline === true;
+/** `data.inline` marks HTML like `</sub>` and nodes of the site's plugins. */
+export const isPhrasing = (node: MdastNode): boolean =>
+  PHRASING_TYPES.has(node.type) || node.data?.inline === true;
 
-export function isPhrasing(node: MdastNode): boolean {
-  return PHRASING_TYPES.has(node.type) || isInlineHtml(node);
-}
+/** Whether this is a JSX element, `<Component>` or `<div>`. */
+export const isElement = (node: MdastNode): node is MdxJsxElement =>
+  node.type === 'mdxJsxFlowElement' || node.type === 'mdxJsxTextElement';
 
 export const textNode = (value: string): MdastNode => ({ type: 'text', value });
+
+/** Copy a tree that is shared, for steps that edit nodes. */
+export const cloneNode = <T extends MdastNode>(node: T): T => ({
+  ...node,
+  ...(node.children && { children: node.children.map(cloneNode) }),
+});
+
+/** The text of a node on one line. */
+export const nodeText = (node: MdastNode): string =>
+  toString(node as never)
+    .replace(/\s+/g, ' ')
+    .trim();
 
 /**
  * Content for an inline node of the given type. Markdown cannot nest a mark in

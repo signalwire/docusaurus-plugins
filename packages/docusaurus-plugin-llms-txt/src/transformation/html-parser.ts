@@ -7,35 +7,24 @@
 
 import { select, selectAll } from 'hast-util-select';
 
-import { DEFAULT_DOCUMENT_TITLE, HTML_SELECTORS } from '../constants';
-import { getErrorMessage, createProcessingError } from '../errors';
-import { defaultPluginRegistry } from './plugins/plugin-registry';
-import { extractTitle } from './title-extractor';
-import { selectMetaContent } from '../utils/html';
-import { markdownNodeText } from '../visibility/ast';
-import { applyMarkers } from '../visibility/html-markers';
+import { DEFAULT_DOCUMENT_TITLE, HTML_SELECTORS } from '../constants.js';
+import { getErrorMessage, createProcessingError } from '../errors/index.js';
+import { selectMetaContent } from '../utils/html.js';
+import { defaultPluginRegistry } from './plugins/plugin-registry.js';
+import { extractTitle } from './title-extractor.js';
 
-import type {
-  Logger,
-  MarkdownConversionOptions,
-  ConversionResult,
-  MdastNode,
-  MdastRoot,
-} from '../types';
+import type { Logger, MarkdownConversionOptions } from '../types/index.js';
 import type { ElementContent, Root } from 'hast';
 
 /**
- * Extract content, title, and description from HTML AST
+ * Extract the content of a page from its HTML AST
  * @internal
  */
 export function extractContent(
   tree: Root,
   selectors: readonly string[],
   logger?: Logger
-): { content: Root | null; title: string; description: string } {
-  const title = extractTitle(tree) ?? 'Untitled';
-  const description = selectMetaContent(tree, HTML_SELECTORS.META_DESCRIPTION);
-
+): Root | null {
   let content: Root | null = null;
   let selectedSelector = '';
 
@@ -78,7 +67,7 @@ export function extractContent(
     logger.debug(`Using selector: "${selectedSelector}"`);
   }
 
-  return { content, title, description };
+  return content;
 }
 
 /**
@@ -113,35 +102,6 @@ export function extractHtmlMetadata(html: string): {
 }
 
 /**
- * Title and description from the Markdown of a page with visibility tags. The
- * ones in its HTML are about what people see.
- */
-function describeProjection(root: MdastRoot): {
-  title: string;
-  description: string;
-} {
-  const first = (
-    matches: (_node: MdastNode) => boolean,
-    node: MdastNode = root
-  ): string => {
-    if (matches(node)) {
-      return markdownNodeText(node);
-    }
-    for (const child of node.children ?? []) {
-      const text = first(matches, child);
-      if (text) {
-        return text;
-      }
-    }
-    return '';
-  };
-  return {
-    title: first((node) => node.type === 'heading' && node.depth === 1),
-    description: first((node) => node.type === 'paragraph'),
-  };
-}
-
-/**
  * Convert HTML to Markdown with full processing pipeline
  * @internal
  */
@@ -149,20 +109,13 @@ export function convertHtmlToMarkdown(
   html: string,
   options: MarkdownConversionOptions,
   contentSelectors: readonly string[] = []
-): ConversionResult {
+): string {
   try {
     // Parse HTML using plugin registry
     const parser = defaultPluginRegistry.createMetadataProcessor();
-    const { llmsOnly } = options;
-    const parsed = parser.parse(html) as Root;
-    const htmlAst = llmsOnly ? applyMarkers(parsed, llmsOnly) : parsed;
+    const htmlAst = parser.parse(html) as Root;
 
-    // Extract content, title, and description
-    const { content, title, description } = extractContent(
-      htmlAst,
-      contentSelectors,
-      options.logger
-    );
+    const content = extractContent(htmlAst, contentSelectors, options.logger);
 
     if (!content) {
       throw createProcessingError(
@@ -178,12 +131,6 @@ export function convertHtmlToMarkdown(
 
     // Convert hast to mdast using HTML processor
     const mdastTree = htmlProcessor.runSync(content);
-    const visibleTexts = llmsOnly && describeProjection(mdastTree as never);
-    if (llmsOnly) {
-      (mdastTree as unknown as MdastRoot).children.push(
-        ...llmsOnly.definitions
-      );
-    }
 
     // Process mdast tree through remark plugins and convert to markdown string
     const processedMdastTree = markdownProcessor.runSync(mdastTree);
@@ -191,14 +138,12 @@ export function convertHtmlToMarkdown(
       markdownProcessor.stringify(processedMdastTree)
     );
 
-    return {
-      content: markdownContent,
-      title: visibleTexts?.title || title,
-      description:
-        visibleTexts && !llmsOnly.keepDescription
-          ? visibleTexts.description
-          : description,
-    };
+    if (!markdownContent) {
+      throw createProcessingError(
+        `the elements matching contentSelectors [${contentSelectors.join(', ')}] have no content`
+      );
+    }
+    return markdownContent;
   } catch (error) {
     const errorMessage = getErrorMessage(error);
     throw createProcessingError(

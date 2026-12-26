@@ -7,9 +7,9 @@
 
 import { createSlugger } from '@docusaurus/utils';
 
-import { formatUrl } from '../utils/url';
+import { formatUrl } from '../utils/url.js';
 
-import type { TreeNode, DocInfo } from '../types';
+import type { TreeNode, DocInfo } from '../types/index.js';
 
 /**
  * Check if two titles are similar using slug comparison

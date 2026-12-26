@@ -4,13 +4,13 @@
  * This source code is licensed under the MIT license found in the
  * LICENSE file in the root directory of this source tree.
  */
-import { DEFAULT_EXCLUDE_ROUTES, VALIDATION_MESSAGES } from '../constants';
-import { createConfigError } from '../errors';
-import { pluginOptionsSchema } from '../types';
-import { ensureLeadingSlash } from '../utils';
-import { applyGfmConfiguration } from './gfm-resolver';
-import { getEffectiveConfigForRoute as getEffectiveConfig } from './route-rules';
-import { validateSections } from './section-validator';
+import { DEFAULT_EXCLUDE_ROUTES, VALIDATION_MESSAGES } from '../constants.js';
+import { applyGfmConfiguration } from './gfm-resolver.js';
+import { getEffectiveConfigForRoute as getEffectiveConfig } from './route-rules.js';
+import { validateSections } from './section-validator.js';
+import { createConfigError } from '../errors/index.js';
+import { pluginOptionsSchema } from '../types/index.js';
+import { ensureLeadingSlash } from '../utils/index.js';
 
 import type {
   PluginOptions,
@@ -18,7 +18,7 @@ import type {
   MarkdownOptions,
   LlmsTxtOptions,
   UiOptions,
-} from '../types';
+} from '../types/index.js';
 
 /**
  * Processes and validates plugin options, applying defaults
@@ -38,14 +38,11 @@ export function getConfig(options: Partial<PluginOptions>): PluginOptions {
     const validated = validationResult.value;
 
     // Validate section configuration (now in llmsTxt config)
-    if (validated.llmsTxt?.sections) {
+    const { sections, attachments } = getLlmsTxtOptions(validated);
+    if (sections) {
       // Note: validateSections will collect attachments from both
       // global llmsTxt.attachments and section-specific attachments
-      validateSections(
-        validated.llmsTxt.sections,
-        validated.markdown?.routeRules,
-        validated.llmsTxt?.attachments
-      );
+      validateSections(sections, validated.markdown?.routeRules, attachments);
     }
 
     // Apply GFM configuration
@@ -64,7 +61,19 @@ export function getConfig(options: Partial<PluginOptions>): PluginOptions {
 }
 
 // Re-export security validation from focused module
-export { validateUserInputs } from './security-validator';
+export { validateUserInputs } from './security-validator.js';
+
+/**
+ * The `llmsTxt` options as written. `false` puts no page into an index.
+ * @internal
+ */
+export function getLlmsTxtOptions(config: PluginOptions): LlmsTxtOptions {
+  return config.llmsTxt === false
+    ? { includeDocs: false, includeGeneratedIndex: false }
+    : (config.llmsTxt ?? {});
+}
+
+type MarkdownHooks = Pick<MarkdownOptions, 'renderPage' | 'transformOutput'>;
 
 /**
  * Get markdown generation configuration with defaults applied
@@ -72,15 +81,17 @@ export { validateUserInputs } from './security-validator';
  */
 export function getMarkdownConfig(
   config: PluginOptions
-): Required<MarkdownOptions> {
+): Required<Omit<MarkdownOptions, keyof MarkdownHooks>> & MarkdownHooks {
   const markdown = config.markdown ?? {};
   return {
     enableFiles: markdown.enableFiles ?? true,
     relativePaths: markdown.relativePaths ?? true,
-    contentSource: markdown.contentSource ?? 'html',
-    source: markdown.source ?? {},
-    onSourceFallback: markdown.onSourceFallback ?? 'log',
-    visibilityTags: markdown.visibilityTags ?? true,
+    components: markdown.components ?? {},
+    unknownComponents: markdown.unknownComponents ?? 'keep',
+    mdxRemarkPlugins: markdown.mdxRemarkPlugins ?? [],
+    aliases: markdown.aliases ?? {},
+    renderPage: markdown.renderPage,
+    transformOutput: markdown.transformOutput,
     includeDocs: markdown.includeDocs ?? true,
     includeVersionedDocs: markdown.includeVersionedDocs ?? true,
     includeBlog: markdown.includeBlog ?? false,
@@ -139,7 +150,7 @@ export function getLlmsTxtConfig(
   config: PluginOptions
 ): Omit<Required<LlmsTxtOptions>, 'autoSectionPosition'> &
   Pick<LlmsTxtOptions, 'autoSectionPosition'> {
-  const llmsTxt = config.llmsTxt ?? {};
+  const llmsTxt = getLlmsTxtOptions(config);
   return {
     enableLlmsFullTxt: llmsTxt.enableLlmsFullTxt ?? false,
     includeDocs: llmsTxt.includeDocs ?? true,
@@ -176,7 +187,7 @@ export function getLlmsTxtIncludeConfig(config: PluginOptions): {
   includeGeneratedIndex: boolean;
   excludeRoutes: readonly string[];
 } {
-  const llmsTxt = config.llmsTxt ?? {};
+  const llmsTxt = getLlmsTxtOptions(config);
   return {
     includeDocs: llmsTxt.includeDocs ?? true,
     includeVersionedDocs: llmsTxt.includeVersionedDocs ?? false,
@@ -208,15 +219,16 @@ export function getUiConfig(config: PluginOptions): Required<UiOptions> {
  */
 export function collectAllAttachments(
   config: PluginOptions
-): Array<import('../types').AttachmentFile & { sectionId: string }> {
-  const llmsTxt = config.llmsTxt ?? {};
+): Array<import('../types/index.js').AttachmentFile & { sectionId: string }> {
+  const llmsTxt = getLlmsTxtOptions(config);
   const attachmentsWithSections: Array<
-    import('../types').AttachmentFile & { sectionId: string }
+    import('../types/index.js').AttachmentFile & { sectionId: string }
   > = [];
 
   // Helper to recursively collect from sections
   function collectFromSections(
-    sections: readonly import('../types').SectionDefinition[] | undefined
+    sections:
+      readonly import('../types/index.js').SectionDefinition[] | undefined
   ): void {
     if (!sections) {
       return;

@@ -9,7 +9,7 @@ import { defaultHandlers } from 'mdast-util-to-markdown';
 import remarkMdx from 'remark-mdx';
 import { unified } from 'unified';
 
-import type { MdastNode } from '../../types';
+import type { MdastNode } from '../../types/index.js';
 import type { Handle } from 'mdast-util-to-markdown';
 import type { Processor } from 'unified';
 
