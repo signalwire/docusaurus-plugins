@@ -13,7 +13,7 @@
 // === PLUGIN EXPORTS ===
 
 // Main plugin function and validation utility
-export { default, validateOptions } from '../index';
+export { default, validateOptions, withLlmsTags } from '../index.js';
 
 // === CONFIGURATION TYPES ===
 
@@ -31,14 +31,32 @@ export type {
   PluginConfigError,
   PluginValidationError,
   Logger,
-} from '../types/public';
+} from '../types/public.js';
+
+// Types for hooks
+export type {
+  AfterExport,
+  ComponentHandler,
+  ComponentHandlerResult,
+  ComponentRule,
+  ExportedPage,
+  MdastNode,
+  MdastRoot,
+  MdxJsxElement,
+  RenderPage,
+  RenderPageResult,
+  SourceContext,
+  SourceParseOptions,
+  TransformOutput,
+  UnknownComponentsPolicy,
+} from '../types/source.js';
 
 // === USER ERROR HANDLING ===
 
 // Export error utilities
-export { isPluginError } from '../errors';
+export { isPluginError } from '../errors/index.js';
 
 // === UNIFIED PLUGIN DEVELOPMENT ===
 
 // Logger factory for users creating unified plugins
-export { createLogger } from '../logging';
+export { createLogger } from '../logging/index.js';

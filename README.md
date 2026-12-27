@@ -187,16 +187,16 @@ MIT © [SignalWire](https://github.com/signalwire)
 
 ### [@signalwire/docusaurus-plugin-llms-txt](./packages/docusaurus-plugin-llms-txt)
 
-Generate Markdown versions of Docusaurus HTML pages and create an `llms.txt` index file for LLM
-consumption.
+Export every Docusaurus page as Markdown, from its MDX source where it has one, and create an
+`llms.txt` index of the pages.
 
 **Key Features:**
 
-- 🔄 HTML to Markdown conversion
+- 🔄 Markdown from the MDX source, or from the built HTML of other pages
+- 🧩 Rules for your own components
 - 📝 llms.txt index generation
 - 🗂️ Hierarchical organization
-- ⚡ Smart caching
-- 🎯 Content filtering
+- 🎯 Content for people only or for agents only
 
 [View Package →](./packages/docusaurus-plugin-llms-txt)
 

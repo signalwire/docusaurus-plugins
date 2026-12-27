@@ -1,0 +1,66 @@
+---
+title: Markdown from source
+description: A page whose Markdown is generated from its MDX file.
+sidebar_position: 9
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+import HomepageFeatures from '@site/src/components/HomepageFeatures';
+import EndpointExample from '@site/src/components/EndpointExample';
+import CodeBlock from '@theme/CodeBlock';
+import componentSource from '!!raw-loader!@site/src/components/EndpointExample/index.tsx';
+import Partial from './_llms-source-partial.mdx';
+
+export const apiVersion = 'v2';
+
+The hooks in `llms-source.ts` turn the components on this page into Markdown. {/* This comment never reaches a reader. */}
+
+<Partial product='Example' />
+
+## Install
+
+<Tabs>
+  <TabItem value="npm" label="npm">
+
+    ```bash title="Terminal" showLineNumbers
+    npm install example_sdk
+    ```
+
+  </TabItem>
+  <TabItem value="yarn" label="Yarn">
+
+    ```bash title="Terminal"
+    yarn add example_sdk
+    ```
+
+  </TabItem>
+</Tabs>
+
+## Call the API {/* #call */}
+
+:::note[Before you start]
+
+Replace `{account_id}`. Calls at 10:30 to sip:user@example.com are not directives.
+
+:::
+
+<EndpointExample method='POST' path={`/${apiVersion}/calls`} />
+
+## Imported files
+
+<CodeBlock language="tsx" title="EndpointExample/index.tsx">{componentSource}</CodeBlock>
+
+<img src={require('@site/blog/2021-08-26-welcome/docusaurus-plushie-banner.jpeg').default} alt="Docusaurus plushie" width="300" />
+
+## Components without a rule
+
+`llms-source.ts` says nothing about the next component, so the Markdown has its tag as written.
+
+<HomepageFeatures />
+
+<llms-only>
+
+See the [endpoint reference](./llms-source-endpoint.mdx) for every parameter.
+
+</llms-only>

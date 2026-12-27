@@ -11,16 +11,16 @@ import remarkGfm from 'remark-gfm';
 import remarkStringify from 'remark-stringify';
 import { unified } from 'unified';
 
-import { handlePreElement } from './code-block-handler';
-import rehypeLinks from './rehype-links';
-import rehypeTables from './rehype-tables';
+import { handlePreElement } from './code-block-handler.js';
+import rehypeLinks from './rehype-links.js';
+import rehypeTables from './rehype-tables.js';
 
 import type {
   Logger,
   MarkdownConversionOptions,
   RehypeLinksOptions,
   PluginInput,
-} from '../../types';
+} from '../../types/index.js';
 import type { Processor } from 'unified';
 
 /**
@@ -53,7 +53,7 @@ export class PluginRegistry {
   /**
    * Apply an array of plugins in order
    */
-  private applyPluginArray(
+  applyPluginArray(
     processor: Processor,
     logger?: Logger,
     plugins: readonly PluginInput[] = []

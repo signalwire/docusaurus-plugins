@@ -7,20 +7,23 @@
 
 import path from 'path';
 
-import { getLlmsTxtIncludeConfig, getLlmsTxtConfig } from '../config';
+import { getLlmsTxtIncludeConfig, getLlmsTxtConfig } from '../config/index.js';
 import {
   CONTENT_TYPES,
   LLMS_FULL_TXT_FILENAME,
   LLMS_TXT_FILENAME,
   PROCESSING_MESSAGES,
-} from '../constants';
-import { filterUnlistedDocs } from './document-visibility';
-import { buildLlmsFullTxtContent } from './full-index-builder';
-import { buildLlmsTxtContent, buildUnifiedDocumentTree } from './index-builder';
-import { saveMarkdownFile } from './markdown-writer';
-import { createExclusionMatcher } from '../discovery/exclusion-matcher';
+} from '../constants.js';
+import { filterUnlistedDocs } from './document-visibility.js';
+import { buildLlmsFullTxtContent } from './full-index-builder.js';
+import {
+  buildLlmsTxtContent,
+  buildUnifiedDocumentTree,
+} from './index-builder.js';
+import { saveMarkdownFile } from './markdown-writer.js';
+import { createExclusionMatcher } from '../discovery/exclusion-matcher.js';
 
-import type { ProcessedAttachment } from '../processing/attachment-processor';
+import type { ProcessedAttachment } from '../processing/attachment-processor.js';
 import type {
   CachedRouteInfo,
   CacheSchema,
@@ -28,7 +31,7 @@ import type {
   DocInfo,
   Logger,
   PluginOptions,
-} from '../types';
+} from '../types/index.js';
 
 /**
  * Output generation result

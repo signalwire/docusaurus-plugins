@@ -8,20 +8,20 @@ import path from 'path';
 
 import fs from 'fs-extra';
 
-import { CacheManager } from '../cache/cache';
-import { getConfig, getMarkdownConfig } from '../config';
+import { CacheManager } from '../cache/cache.js';
+import { getConfig, getMarkdownConfig } from '../config/index.js';
 import {
   LLMS_TXT_FILENAME,
   LLMS_FULL_TXT_FILENAME,
   ERROR_MESSAGES,
   EXIT_CODE_ERROR,
-} from '../constants';
-import { getErrorMessage } from '../errors';
-import { setupDirectories, PathManager } from '../filesystem/paths';
-import { createPluginLogger } from '../logging';
-import { orchestrateProcessing } from '../orchestrator';
+} from '../constants.js';
+import { getErrorMessage } from '../errors/index.js';
+import { setupDirectories, PathManager } from '../filesystem/paths.js';
+import { createPluginLogger } from '../logging/index.js';
+import { orchestrateProcessing } from '../orchestrator.js';
 
-import type { PluginOptions } from '../types';
+import type { PluginOptions } from '../types/index.js';
 import type { LoadContext, Plugin } from '@docusaurus/types';
 
 /**
@@ -197,21 +197,17 @@ export function registerLlmsTxtClean(
             }
           }
 
-          // Clean up llms.txt file
-          const llmsTxtPath = path.join(directories.outDir, LLMS_TXT_FILENAME);
-          if (await fs.pathExists(llmsTxtPath)) {
-            await fs.remove(llmsTxtPath);
-            log.debug(`Removed ${LLMS_TXT_FILENAME}`);
-          }
-
-          // Clean up llms-full.txt file if it exists
-          const llmsFullTxtPath = path.join(
-            directories.outDir,
-            LLMS_FULL_TXT_FILENAME
-          );
-          if (await fs.pathExists(llmsFullTxtPath)) {
-            await fs.remove(llmsFullTxtPath);
-            log.debug(`Removed ${LLMS_FULL_TXT_FILENAME}`);
+          // With `llmsTxt: false` these files are not the plugin's
+          const indexFiles =
+            config.llmsTxt === false
+              ? []
+              : [LLMS_TXT_FILENAME, LLMS_FULL_TXT_FILENAME];
+          for (const name of indexFiles) {
+            const filePath = path.join(directories.outDir, name);
+            if (await fs.pathExists(filePath)) {
+              await fs.remove(filePath);
+              log.debug(`Removed ${name}`);
+            }
           }
 
           // Clean up assets directory (attachments, copy content data, etc.)

@@ -5,12 +5,12 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-import { getLlmsTxtIncludeConfig } from '../config';
-import { CONTENT_TYPES, DEFAULT_EXCLUDE_ROUTES } from '../constants';
-import { createExclusionMatcher } from '../discovery/exclusion-matcher';
+import { getLlmsTxtIncludeConfig, getLlmsTxtOptions } from '../config/index.js';
+import { CONTENT_TYPES, DEFAULT_EXCLUDE_ROUTES } from '../constants.js';
+import { createExclusionMatcher } from '../discovery/exclusion-matcher.js';
 
-import type { IncludeFilterConfig } from '../discovery/content-classifier';
-import type { CachedRouteInfo, PluginOptions, Logger } from '../types';
+import type { IncludeFilterConfig } from '../discovery/content-classifier.js';
+import type { CachedRouteInfo, PluginOptions, Logger } from '../types/index.js';
 
 /**
  * Filter cached routes based on include configuration
@@ -124,7 +124,7 @@ export function filterCachedRoutesForProcessing(
   logger?: Logger
 ): CachedRouteInfo[] {
   const markdown = config.markdown ?? {};
-  const llmsTxt = config.llmsTxt ?? {};
+  const llmsTxt = getLlmsTxtOptions(config);
 
   // Union of both configs
   const unionConfig: IncludeFilterConfig = {

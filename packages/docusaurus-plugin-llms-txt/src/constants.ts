@@ -67,7 +67,8 @@ export const INDEX_IDENTIFIER = 'index' as const;
 /** Cache file name */
 export const CACHE_FILENAME = 'cache.json' as const;
 /** Cache schema version; increment when route metadata becomes required */
-export const CACHE_SCHEMA_VERSION = 1 as const;
+export const CACHE_SCHEMA_VERSION = 2 as const;
+
 /** Temporary file prefix for atomic operations */
 export const TEMP_FILE_PREFIX = '.tmp-' as const;
 /** JSON pretty print indentation */
@@ -139,7 +140,7 @@ export const PROCESSING_MESSAGES = {
  */
 export const ERROR_MESSAGES = {
   ROUTE_PROCESSING_FAILED: (route: string, error: string): string =>
-    `Failed to process route "${route}": ${error}. This route will be skipped in the output. Check if the HTML file exists and contains valid content.`,
+    `Failed to export "${route}": ${error.replace(/\.$/, '')}. The page has no Markdown.`,
 
   // Generic operation failure messages
   CLI_OPERATION_FAILED: (operation: string, error: string): string =>
@@ -149,9 +150,6 @@ export const ERROR_MESSAGES = {
     `Plugin build failed: ${error}\n\nThis error occurred during the Docusaurus build process. Check your plugin configuration in docusaurus.config.js and ensure all required dependencies are installed.`,
 
   // Specific operation failures
-  HTML_PROCESSING_FAILED: (error: string): string =>
-    `Failed to convert HTML to Markdown: ${error}\n\nPossible causes:\n- HTML file is empty or malformed\n- Content selectors don't match any elements\n- HTML contains unsupported elements\n\nTry adjusting your contentSelectors configuration.`,
-
   FILE_REMOVAL_FAILED: (filePath: string, error: string): string =>
     `Failed to remove file "${filePath}": ${error}\n\nThis may be due to:\n- File permissions (try running as administrator/sudo)\n- File is currently open in another application\n- File path contains invalid characters`,
 } as const;

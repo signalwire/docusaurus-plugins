@@ -7,7 +7,7 @@
 
 import { normalizeUrl } from '@docusaurus/utils';
 
-import { INDEX_MD } from '../constants';
+import { INDEX_MD } from '../constants.js';
 
 /**
  * Ensure a path starts with a forward slash

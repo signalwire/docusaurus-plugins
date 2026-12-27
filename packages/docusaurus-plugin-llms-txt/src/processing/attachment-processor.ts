@@ -9,8 +9,8 @@ import * as path from 'path';
 
 import * as fs from 'fs-extra';
 
-import type { Logger } from '../types';
-import type { AttachmentFile } from '../types/public';
+import type { Logger } from '../types/index.js';
+import type { AttachmentFile } from '../types/public.js';
 
 /**
  * Processed attachment data for index generation

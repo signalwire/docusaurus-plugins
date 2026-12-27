@@ -8,10 +8,8 @@
     "incremental": true,
     "jsx": "react-jsx",
     "noEmit": false,
-    "module": "ESNext",
-    "moduleResolution": "node",
     "types": ["@docusaurus/module-type-aliases"]
   },
-  "include": ["src/**/*", "package.json"],
+  "include": ["src/**/*"],
   "exclude": ["lib", "node_modules", "**/*.test.ts", "**/*.test.tsx", "src/theme/", "**/__tests__/**"]
 }

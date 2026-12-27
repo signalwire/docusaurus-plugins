@@ -9,7 +9,7 @@ import {
   DOCUSAURUS_BLOG_PLUGIN,
   DOCUSAURUS_DOCS_PLUGIN,
   DOCUSAURUS_PAGES_PLUGIN,
-} from '../constants';
+} from '../constants.js';
 
 import type { LoadedPlugin } from '@docusaurus/types';
 
@@ -19,63 +19,29 @@ function isRecord(value: unknown): value is UnknownRecord {
   return typeof value === 'object' && value !== null;
 }
 
-function addUnlistedPermalink(
-  metadata: unknown,
-  unlistedRoutePaths: Set<string>
-): void {
-  if (
-    isRecord(metadata) &&
-    metadata.unlisted === true &&
-    typeof metadata.permalink === 'string'
-  ) {
-    unlistedRoutePaths.add(metadata.permalink);
-  }
-}
+const recordsIn = (value: unknown): UnknownRecord[] =>
+  Array.isArray(value) ? value.filter(isRecord) : [];
 
-function collectDocsPluginPaths(
-  content: unknown,
-  unlistedRoutePaths: Set<string>
-): void {
-  if (!isRecord(content) || !Array.isArray(content.loadedVersions)) {
-    return;
-  }
-
-  for (const version of content.loadedVersions) {
-    if (!isRecord(version) || !Array.isArray(version.docs)) {
-      continue;
-    }
-
-    for (const doc of version.docs) {
-      addUnlistedPermalink(doc, unlistedRoutePaths);
-    }
-  }
-}
-
-function collectBlogPluginPaths(
-  content: unknown,
-  unlistedRoutePaths: Set<string>
-): void {
-  if (!isRecord(content) || !Array.isArray(content.blogPosts)) {
-    return;
-  }
-
-  for (const blogPost of content.blogPosts) {
-    if (isRecord(blogPost)) {
-      addUnlistedPermalink(blogPost.metadata, unlistedRoutePaths);
-    }
-  }
-}
-
-function collectPagesPluginPaths(
-  content: unknown,
-  unlistedRoutePaths: Set<string>
-): void {
-  if (!Array.isArray(content)) {
-    return;
-  }
-
-  for (const page of content) {
-    addUnlistedPermalink(page, unlistedRoutePaths);
+/** Metadata of every page that an official content plugin loaded. */
+function pageMetadata(
+  pluginName: string,
+  content: unknown
+): readonly UnknownRecord[] {
+  switch (pluginName) {
+    case DOCUSAURUS_DOCS_PLUGIN:
+      return isRecord(content)
+        ? recordsIn(content.loadedVersions).flatMap(({ docs }) =>
+            recordsIn(docs)
+          )
+        : [];
+    case DOCUSAURUS_BLOG_PLUGIN:
+      return isRecord(content)
+        ? recordsIn(recordsIn(content.blogPosts).map((post) => post.metadata))
+        : [];
+    case DOCUSAURUS_PAGES_PLUGIN:
+      return recordsIn(content);
+    default:
+      return [];
   }
 }
 
@@ -89,23 +55,29 @@ function collectPagesPluginPaths(
 export function collectUnlistedRoutePaths(
   plugins: readonly LoadedPlugin[]
 ): Set<string> {
-  const unlistedRoutePaths = new Set<string>();
+  return new Set(
+    plugins
+      .flatMap(({ name, content }) => pageMetadata(name, content))
+      .filter(({ unlisted }) => unlisted === true)
+      .map(({ permalink }) => permalink)
+      .filter((permalink) => typeof permalink === 'string')
+  );
+}
 
-  for (const plugin of plugins) {
-    switch (plugin.name) {
-      case DOCUSAURUS_DOCS_PLUGIN:
-        collectDocsPluginPaths(plugin.content, unlistedRoutePaths);
-        break;
-      case DOCUSAURUS_BLOG_PLUGIN:
-        collectBlogPluginPaths(plugin.content, unlistedRoutePaths);
-        break;
-      case DOCUSAURUS_PAGES_PLUGIN:
-        collectPagesPluginPaths(plugin.content, unlistedRoutePaths);
-        break;
-      default:
-        break;
-    }
-  }
-
-  return unlistedRoutePaths;
+/**
+ * Collect the Markdown source of every page, as `@site/...` paths.
+ * @internal
+ */
+export function collectSourceFiles(
+  allContent: Readonly<Record<string, Readonly<Record<string, unknown>>>>
+): string[] {
+  return Object.entries(allContent)
+    .flatMap(([name, instances]) =>
+      Object.values(instances).flatMap((content) => pageMetadata(name, content))
+    )
+    .map(({ source }) => source)
+    .filter(
+      (source): source is string =>
+        typeof source === 'string' && /\.mdx?$/i.test(source)
+    );
 }

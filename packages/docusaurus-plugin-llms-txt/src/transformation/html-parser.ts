@@ -7,31 +7,24 @@
 
 import { select, selectAll } from 'hast-util-select';
 
-import { DEFAULT_DOCUMENT_TITLE, HTML_SELECTORS } from '../constants';
-import { getErrorMessage, createProcessingError } from '../errors';
-import { selectMetaContent } from '../utils/html';
-import { defaultPluginRegistry } from './plugins/plugin-registry';
-import { extractTitle } from './title-extractor';
+import { DEFAULT_DOCUMENT_TITLE, HTML_SELECTORS } from '../constants.js';
+import { getErrorMessage, createProcessingError } from '../errors/index.js';
+import { selectMetaContent } from '../utils/html.js';
+import { defaultPluginRegistry } from './plugins/plugin-registry.js';
+import { extractTitle } from './title-extractor.js';
 
-import type {
-  Logger,
-  MarkdownConversionOptions,
-  ConversionResult,
-} from '../types';
+import type { Logger, MarkdownConversionOptions } from '../types/index.js';
 import type { ElementContent, Root } from 'hast';
 
 /**
- * Extract content, title, and description from HTML AST
+ * Extract the content of a page from its HTML AST
  * @internal
  */
 export function extractContent(
   tree: Root,
   selectors: readonly string[],
   logger?: Logger
-): { content: Root | null; title: string; description: string } {
-  const title = extractTitle(tree) ?? 'Untitled';
-  const description = selectMetaContent(tree, HTML_SELECTORS.META_DESCRIPTION);
-
+): Root | null {
   let content: Root | null = null;
   let selectedSelector = '';
 
@@ -74,7 +67,7 @@ export function extractContent(
     logger.debug(`Using selector: "${selectedSelector}"`);
   }
 
-  return { content, title, description };
+  return content;
 }
 
 /**
@@ -116,18 +109,13 @@ export function convertHtmlToMarkdown(
   html: string,
   options: MarkdownConversionOptions,
   contentSelectors: readonly string[] = []
-): ConversionResult {
+): string {
   try {
     // Parse HTML using plugin registry
     const parser = defaultPluginRegistry.createMetadataProcessor();
     const htmlAst = parser.parse(html) as Root;
 
-    // Extract content, title, and description
-    const { content, title, description } = extractContent(
-      htmlAst,
-      contentSelectors,
-      options.logger
-    );
+    const content = extractContent(htmlAst, contentSelectors, options.logger);
 
     if (!content) {
       throw createProcessingError(
@@ -150,11 +138,12 @@ export function convertHtmlToMarkdown(
       markdownProcessor.stringify(processedMdastTree)
     );
 
-    return {
-      content: markdownContent,
-      title,
-      description,
-    };
+    if (!markdownContent) {
+      throw createProcessingError(
+        `the elements matching contentSelectors [${contentSelectors.join(', ')}] have no content`
+      );
+    }
+    return markdownContent;
   } catch (error) {
     const errorMessage = getErrorMessage(error);
     throw createProcessingError(

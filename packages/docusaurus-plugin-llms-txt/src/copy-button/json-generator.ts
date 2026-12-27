@@ -12,10 +12,10 @@ import * as fs from 'fs-extra';
 import {
   DEFAULT_CONTENT_SELECTORS,
   DEFAULT_EXCLUDE_ROUTES,
-} from '../constants';
-import { createExclusionMatcher } from '../discovery/exclusion-matcher';
+} from '../constants.js';
+import { createExclusionMatcher } from '../discovery/exclusion-matcher.js';
 
-import type { CachedRouteInfo, Logger, PluginOptions } from '../types';
+import type { CachedRouteInfo, Logger, PluginOptions } from '../types/index.js';
 
 export async function generateCopyContentJson(
   processedRoutes: CachedRouteInfo[],

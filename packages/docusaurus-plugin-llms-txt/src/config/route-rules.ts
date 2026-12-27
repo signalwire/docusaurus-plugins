@@ -7,8 +7,8 @@
 
 import { createMatcher } from '@docusaurus/utils';
 
-import { ensureLeadingSlash, generateSectionId } from '../utils';
-import { getLlmsTxtConfig, getMarkdownConfig } from './index';
+import { getLlmsTxtConfig, getMarkdownConfig } from './index.js';
+import { ensureLeadingSlash, generateSectionId } from '../utils/index.js';
 
 import type {
   RouteRule,
@@ -16,7 +16,7 @@ import type {
   SectionDefinition,
   PluginOptions,
   EffectiveConfig,
-} from '../types';
+} from '../types/index.js';
 
 /**
  * Find matching section route with section ID

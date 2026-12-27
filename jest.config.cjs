@@ -35,13 +35,27 @@ const tsTransform = {
   '^.+\\.tsx?$': ['ts-jest', { tsconfig: '<rootDir>/tsconfig.test.json' }],
 };
 
+const tsPipelineTransform = {
+  '^.+\\.[jt]sx?$': ['ts-jest', { tsconfig: '<rootDir>/tsconfig.test.json' }],
+};
+
+const pluginPipelineTests = [
+  '<rootDir>/packages/docusaurus-plugin-llms-txt/src/__tests__/llms-tags*.test.ts',
+  '<rootDir>/packages/docusaurus-plugin-llms-txt/src/__tests__/source-*.test.ts',
+];
+
 const common = {
   rootDir: __dirname,
   transform: tsTransform,
   moduleFileExtensions: ['ts', 'tsx', 'js', 'jsx', 'json'],
   // Lets tests inside packages/ reach the shared harness without a relative
   // path that climbs out of their own package.
-  moduleNameMapper: { '^@test/(.*)$': '<rootDir>/test/$1' },
+  moduleNameMapper: {
+    '^@test/(.*)$': '<rootDir>/test/$1',
+    // The plugin is ESM, whose relative imports have the extension of the
+    // compiled file.
+    '^(\\.{1,2}/.*)\\.js$': ['$1.ts', '$1.js'],
+  },
   testPathIgnorePatterns: [
     '/node_modules/',
     '/development/',
@@ -66,6 +80,20 @@ module.exports = {
       testMatch: [
         '<rootDir>/packages/docusaurus-plugin-llms-txt/**/__tests__/**/*.test.ts',
       ],
+      testPathIgnorePatterns: [
+        ...common.testPathIgnorePatterns,
+        '/llms-tags[^/]*\\.test\\.ts$',
+        '/source-[^/]+\\.test\\.ts$',
+      ],
+    },
+    {
+      ...common,
+      displayName: 'plugin-pipeline',
+      testEnvironment: 'node',
+      resolver: '<rootDir>/test/esm-resolver.cjs',
+      testMatch: pluginPipelineTests,
+      transform: tsPipelineTransform,
+      transformIgnorePatterns: [],
     },
     {
       // The theme is React code, so it needs a DOM. This project is what makes

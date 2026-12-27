@@ -7,25 +7,30 @@
 
 import path from 'path';
 
+import fs from 'fs-extra';
 import pMap from 'p-map';
 
-import { CacheManager } from '../cache/cache';
-import { validateCliContext } from '../cache/cache-strategy';
-import { hashFile } from '../cache/cache-validation';
-import { getEffectiveConfigForRoute, getMarkdownConfig } from '../config';
-import { ERROR_MESSAGES } from '../constants';
-import { getErrorMessage } from '../errors';
-import { analyzeProcessingContext } from './processing-context';
-import { validateRoutesForProcessing } from './route-validator';
-import { processHtmlFileWithContext } from '../transformation/html-file-processor';
+import { analyzeProcessingContext } from './processing-context.js';
+import { validateRoutesForProcessing } from './route-validator.js';
+import { validateCliContext } from '../cache/cache-strategy.js';
+import { hashFile } from '../cache/cache-validation.js';
+import { CacheManager } from '../cache/cache.js';
+import { getMarkdownConfig } from '../config/index.js';
+import { ERROR_MESSAGES } from '../constants.js';
+import { getErrorMessage } from '../errors/index.js';
+import { UnhandledTagError } from '../llms-tags.js';
+import { createPageExporter } from '../transformation/page-exporter.js';
 
+import type { PageExporter } from '../transformation/page-exporter.js';
 import type {
   DocInfo,
   PluginOptions,
   Logger,
   CachedRouteInfo,
   CacheSchema,
-} from '../types';
+  SiteBuild,
+  SiteConfig,
+} from '../types/index.js';
 import type { RouteConfig } from '@docusaurus/types';
 
 /**
@@ -41,60 +46,39 @@ function isCompleteRouteConfig(
  * Process a single route with error handling
  */
 async function processSingleRoute(
-  route: RouteConfig,
   cachedRoute: CachedRouteInfo,
   config: PluginOptions,
-  directories: { docsDir: string; mdOutDir: string },
+  docsDir: string,
   logger: Logger,
-  siteUrl: string,
-  outDir?: string,
-  routeLookup?: Map<string, CachedRouteInfo>
+  exporter: PageExporter,
+  cacheManager: CacheManager
 ): Promise<{ doc?: DocInfo; updatedCachedRoute?: CachedRouteInfo }> {
   if (!cachedRoute.htmlPath) {
-    logger.debug(`No HTML path for route: ${route.path}`);
+    logger.debug(`No HTML path for route: ${cachedRoute.path}`);
     return {};
   }
 
   try {
-    const fullHtmlPath = path.join(directories.docsDir, cachedRoute.htmlPath);
-    const effectiveConfig = getEffectiveConfigForRoute(route.path, config);
-
-    const doc = await processHtmlFileWithContext(
-      fullHtmlPath,
-      route.path,
-      effectiveConfig,
-      directories.mdOutDir,
-      logger,
-      siteUrl,
-      outDir,
-      routeLookup
+    const doc = await exporter.exportPage(cachedRoute);
+    const updatedCachedRoute = cacheManager.updateCachedRouteWithDoc(
+      cachedRoute,
+      doc,
+      doc.processingBackend === 'html'
+        ? await hashFile(path.join(docsDir, cachedRoute.htmlPath))
+        : '',
+      getMarkdownConfig(config).enableFiles
     );
-
-    if (doc) {
-      const hash = await hashFile(fullHtmlPath);
-      const generateConfig = getMarkdownConfig(config);
-
-      // Note: This is a temporary CacheManager just for the update method
-      // We don't have siteConfig here, but it's not needed for
-      // updateCachedRouteWithDoc
-      const cacheManager = new CacheManager('', '', config, logger, outDir);
-
-      const updatedCachedRoute = cacheManager.updateCachedRouteWithDoc(
-        cachedRoute,
-        doc,
-        hash,
-        generateConfig.enableFiles
-      );
-
-      logger.debug(`Processed route: ${route.path}`);
-      return { doc, updatedCachedRoute };
-    }
-
-    return {};
+    logger.debug(`Processed route: ${cachedRoute.path}`);
+    return { doc, updatedCachedRoute };
   } catch (error) {
-    const errorMessage = getErrorMessage(error);
+    if (error instanceof UnhandledTagError) {
+      throw error;
+    }
     logger.reportRouteError(
-      ERROR_MESSAGES.ROUTE_PROCESSING_FAILED(route.path, errorMessage)
+      ERROR_MESSAGES.ROUTE_PROCESSING_FAILED(
+        cachedRoute.path,
+        getErrorMessage(error)
+      )
     );
     return {};
   }
@@ -106,15 +90,13 @@ async function processSingleRoute(
 async function processRoutesStream(
   routes: RouteConfig[],
   generatedFilesDir: string,
-  docsDir: string,
-  mdOutDir: string,
+  outDir: string,
   siteDir: string,
   options: PluginOptions,
   logger: Logger,
-  siteUrl: string,
+  siteConfig: SiteConfig,
+  build: SiteBuild | undefined,
   existingCachedRoutes?: CachedRouteInfo[],
-  outDir?: string,
-  siteConfig?: { baseUrl: string; trailingSlash?: boolean },
   useCache = true
 ): Promise<{ docs: DocInfo[]; cachedRoutes: CachedRouteInfo[] }> {
   // Setup cache and directories
@@ -141,7 +123,6 @@ async function processRoutesStream(
     existingCachedRoutes && !needsRegeneration
       ? existingCachedRoutes
       : cacheManager.createCachedRouteInfo(routes, unlistedRoutePaths);
-  const directories = { docsDir, mdOutDir };
 
   // Create route lookup table for link resolution
   const routeLookup = new Map<string, CachedRouteInfo>();
@@ -156,6 +137,16 @@ async function processRoutesStream(
     options,
     logger
   );
+  const exporter = await createPageExporter({
+    config: options,
+    siteConfig,
+    build,
+    siteDir,
+    outDir,
+    logger,
+    routeLookup,
+  });
+  let staleRoutes = 0;
   // Process routes concurrently with p-map
   const results = await pMap(
     validatedRoutes,
@@ -174,6 +165,19 @@ async function processRoutesStream(
       if (!isCompleteRouteConfig(route)) {
         logger.debug(`Skipping incomplete route: ${route.path}`);
         return { originalIndex: index };
+      }
+
+      if (!build && cachedRoute.processingBackend === 'source') {
+        // The site's remark plugins are only there during a build.
+        const doc = cacheManager.cachedRouteToDocInfo(cachedRoute);
+        const markdownPath = path.join(outDir, doc?.markdownFile ?? '');
+        const isWritten =
+          doc?.markdownFile !== undefined &&
+          (await fs.pathExists(markdownPath));
+        if (!useCache || !isWritten) {
+          staleRoutes += 1;
+        }
+        return { doc: doc ?? undefined, originalIndex: index };
       }
 
       // Check if we can use cached data
@@ -201,14 +205,12 @@ async function processRoutesStream(
       // Process the route - TypeScript now knows route is a complete
       // RouteConfig
       const result = await processSingleRoute(
-        route,
         cachedRoute,
         options,
-        directories,
-        logger,
-        siteUrl,
         outDir,
-        routeLookup
+        logger,
+        exporter,
+        cacheManager
       );
 
       return {
@@ -219,6 +221,13 @@ async function processRoutesStream(
     },
     { concurrency: 10 }
   );
+
+  exporter.reportUnhandled();
+  if (staleRoutes > 0) {
+    logger.warn(
+      `${staleRoutes} pages have a Markdown source, which only "docusaurus build" exports. Their Markdown is that of the last build. Run "docusaurus build" to update it.`
+    );
+  }
 
   // Collect results safely
   const docs: DocInfo[] = results
@@ -241,15 +250,13 @@ async function processRoutesStream(
 export async function processDocuments(
   routes: RouteConfig[],
   cache: CacheSchema,
-  docsDir: string,
-  mdOutDir: string,
+  outDir: string,
   siteDir: string,
   config: PluginOptions,
   logger: Logger,
-  siteUrl: string,
-  outDir?: string,
-  generatedFilesDir?: string,
-  siteConfig?: { baseUrl: string; trailingSlash?: boolean },
+  generatedFilesDir: string,
+  siteConfig: SiteConfig,
+  build: SiteBuild | undefined,
   useCache = true
 ): Promise<{ docs: DocInfo[]; cachedRoutes?: CachedRouteInfo[] }> {
   logger.debug(`Processing: useCache=${useCache}, routes=${routes.length}`);
@@ -274,16 +281,14 @@ export async function processDocuments(
   // Process using unified pipeline
   const result = await processRoutesStream(
     context.routesToProcess,
-    generatedFilesDir ?? '',
-    docsDir,
-    mdOutDir,
+    generatedFilesDir,
+    outDir,
     siteDir,
     config,
     logger,
-    siteUrl,
-    routesWithMetadata,
-    outDir,
     siteConfig,
+    build,
+    routesWithMetadata,
     useCache
   );
 

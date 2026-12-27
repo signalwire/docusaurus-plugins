@@ -9,7 +9,7 @@ import path from 'path';
 
 import fs from 'fs-extra';
 
-import { getErrorCause, createFileError } from '../errors';
+import { getErrorCause, createFileError } from '../errors/index.js';
 
 /**
  * Saves markdown content to a file, creating directories as needed.

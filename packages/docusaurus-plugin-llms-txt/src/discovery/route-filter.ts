@@ -5,12 +5,12 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-import { INDEX_HTML } from '../constants';
-import { removeLeadingSlash, stripBaseUrl } from '../utils';
-import { shouldProcessRoute } from './content-classifier';
-import { isRouteExcluded } from './exclusion-matcher';
+import { INDEX_HTML } from '../constants.js';
+import { shouldProcessRoute } from './content-classifier.js';
+import { isRouteExcluded } from './exclusion-matcher.js';
+import { removeLeadingSlash, stripBaseUrl } from '../utils/index.js';
 
-import type { PluginOptions, Logger } from '../types';
+import type { PluginOptions, Logger } from '../types/index.js';
 import type { PluginRouteConfig } from '@docusaurus/types';
 
 /**

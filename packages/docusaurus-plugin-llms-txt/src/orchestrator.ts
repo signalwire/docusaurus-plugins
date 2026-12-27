@@ -5,23 +5,23 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-import { CacheManager } from './cache/cache';
 import {
   analyzeCacheStrategy,
   validateCliContext,
-} from './cache/cache-strategy';
-import { collectAllAttachments } from './config';
-import { setupDirectories, buildSiteUrl } from './filesystem/paths';
-import { generateOutputFiles } from './generation/output-generator';
-import { AttachmentProcessor } from './processing/attachment-processor';
-import { coordinateProcessing } from './processing/processing-coordinator';
+} from './cache/cache-strategy.js';
+import { CacheManager } from './cache/cache.js';
+import { collectAllAttachments } from './config/index.js';
+import { setupDirectories } from './filesystem/paths.js';
+import { generateOutputFiles } from './generation/output-generator.js';
+import { AttachmentProcessor } from './processing/attachment-processor.js';
+import { coordinateProcessing } from './processing/processing-coordinator.js';
 
-import type { ProcessedAttachment } from './processing/attachment-processor';
+import type { ProcessedAttachment } from './processing/attachment-processor.js';
 import type {
   ProcessingConfig,
   ProcessingResult,
   CachedRouteInfo,
-} from './types';
+} from './types/index.js';
 import type { RouteConfig } from '@docusaurus/types';
 
 /**
@@ -40,7 +40,6 @@ export async function orchestrateProcessing(
 
   // Setup infrastructure
   const directories = setupDirectories(siteDir, config, outDir);
-  const siteUrl = siteConfig ? buildSiteUrl(siteConfig) : '';
   const cacheManager = new CacheManager(
     siteDir,
     generatedFilesDir,
@@ -94,12 +93,22 @@ export async function orchestrateProcessing(
     cacheManager,
     directories,
     config,
-    siteUrl,
     cacheStrategy.useCache,
     generatedFilesDir,
     logger,
-    siteConfig
+    siteConfig,
+    processingConfig.build
   );
+
+  if (config.llmsTxt === false) {
+    return {
+      docs: processingResult.docs,
+      processedCount: processingResult.processedCount,
+      cacheUpdated: processingResult.cacheUpdated,
+      llmsTxtPath: '',
+      errors: [],
+    };
+  }
 
   // Build-time callers may supply attachments they already processed. CLI
   // callers do not have that setup phase, so process configured attachments

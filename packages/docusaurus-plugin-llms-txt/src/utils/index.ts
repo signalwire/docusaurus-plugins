@@ -5,15 +5,15 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-import type { SectionDefinition } from '../types/public';
+import type { SectionDefinition } from '../types/public.js';
 
-export { selectText, selectMetaContent } from './html';
+export { selectText, selectMetaContent } from './html.js';
 export {
   formatUrl,
   ensureLeadingSlash,
   removeLeadingSlash,
   stripBaseUrl,
-} from './url';
+} from './url.js';
 
 // ============================================================================
 // SECTION UTILITIES

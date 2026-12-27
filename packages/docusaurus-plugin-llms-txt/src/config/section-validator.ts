@@ -8,13 +8,13 @@
 import {
   QualitySectionError,
   type SectionError,
-} from '../errors/section-errors';
+} from '../errors/section-errors.js';
 
 import type {
   SectionDefinition,
   RouteRule,
   AttachmentFile,
-} from '../types/public';
+} from '../types/public.js';
 
 /**
  * Validate section configuration for fatal errors

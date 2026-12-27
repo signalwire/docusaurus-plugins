@@ -10,14 +10,14 @@ import path from 'path';
 import { md5Hash } from '@docusaurus/utils';
 import fs from 'fs-extra';
 
-import { getMarkdownConfig } from '../config';
+import { getLlmsTxtConfig, getMarkdownConfig } from '../config/index.js';
 
 import type {
   CachedRouteInfo,
   PluginOptions,
   DirectoryConfig,
   ValidationResult,
-} from '../types';
+} from '../types/index.js';
 
 /**
  * Check if cached route has required fields
@@ -96,8 +96,11 @@ export async function markdownFileStateMatches(
   const generateConfig = getMarkdownConfig(currentConfig);
 
   if (!generateConfig.enableFiles) {
-    // If markdown files are disabled, we don't care about their state
-    return { isValid: true };
+    // The cache holds no content, which llms-full.txt needs when there are no
+    // files to read it from.
+    return getLlmsTxtConfig(currentConfig).enableLlmsFullTxt
+      ? { isValid: false, reason: 'llms-full.txt needs in-memory content' }
+      : { isValid: true };
   }
 
   // If markdown files are enabled, check consistency
@@ -192,7 +195,51 @@ export function calcConfigHash(options: Partial<PluginOptions>): string {
     Object.entries(hashableOptions).filter(([, value]) => value !== undefined)
   );
 
-  const sortedKeys = Object.keys(stableOptions).sort();
-  const stable = JSON.stringify(stableOptions, sortedKeys);
+  const stable = stableStringify(stableOptions);
   return md5Hash(stable);
+}
+
+function stableStringify(
+  value: unknown,
+  ancestors: Set<object> = new Set()
+): string {
+  if (typeof value === 'function') {
+    return JSON.stringify(Function.prototype.toString.call(value));
+  }
+  if (typeof value === 'bigint') {
+    return `{"$bigint":${JSON.stringify(String(value))}}`;
+  }
+  if (typeof value === 'symbol') {
+    return `{"$symbol":${JSON.stringify(String(value.description ?? ''))}}`;
+  }
+  if (value === undefined) {
+    return 'null';
+  }
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value) ?? 'null';
+  }
+  if (ancestors.has(value)) {
+    return '{"$circular":true}';
+  }
+
+  ancestors.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return `[${value
+        .map((item) => stableStringify(item, ancestors))
+        .join(',')}]`;
+    }
+
+    const record = value as Record<string, unknown>;
+    return `{${Object.keys(record)
+      .sort()
+      .filter((key) => record[key] !== undefined)
+      .map(
+        (key) =>
+          `${JSON.stringify(key)}:${stableStringify(record[key], ancestors)}`
+      )
+      .join(',')}}`;
+  } finally {
+    ancestors.delete(value);
+  }
 }

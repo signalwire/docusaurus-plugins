@@ -5,17 +5,19 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-import { processDocuments } from './route-processor';
-import { filterCachedRoutesForProcessing } from '../cache/cache-filter';
+import { processDocuments } from './route-processor.js';
+import { filterCachedRoutesForProcessing } from '../cache/cache-filter.js';
 
-import type { CacheManager } from '../cache/cache';
+import type { CacheManager } from '../cache/cache.js';
 import type {
   DocInfo,
   PluginOptions,
   Logger,
   CacheSchema,
   DirectoryConfig,
-} from '../types';
+  SiteBuild,
+  SiteConfig,
+} from '../types/index.js';
 import type { RouteConfig } from '@docusaurus/types';
 
 /**
@@ -36,16 +38,11 @@ export async function coordinateProcessing(
   cacheManager: CacheManager,
   directories: DirectoryConfig,
   config: PluginOptions,
-  siteUrl: string,
   useCache: boolean,
   generatedFilesDir: string,
   logger: Logger,
-  siteConfig?: {
-    title?: string;
-    url: string;
-    baseUrl: string;
-    trailingSlash?: boolean;
-  }
+  siteConfig: SiteConfig,
+  build: SiteBuild | undefined
 ): Promise<ProcessingResult> {
   logger.debug('coordinateProcessing called');
   // Determine context and apply filtering if needed
@@ -119,15 +116,13 @@ export async function coordinateProcessing(
   const { docs, cachedRoutes } = await processDocuments(
     routesToProcess,
     filteredCache,
-    directories.docsDir,
-    directories.mdOutDir,
+    directories.outDir,
     directories.siteDir,
     config,
     logger,
-    siteUrl,
-    directories.outDir,
     generatedFilesDir,
     siteConfig,
+    build,
     useCache
   );
 

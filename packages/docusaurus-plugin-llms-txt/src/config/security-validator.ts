@@ -5,11 +5,11 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-import { VALIDATION_MESSAGES } from '../constants';
-import { createValidationError } from '../errors';
-import { collectAllSectionIds } from './section-validator';
+import { VALIDATION_MESSAGES } from '../constants.js';
+import { collectAllSectionIds } from './section-validator.js';
+import { createValidationError } from '../errors/index.js';
 
-import type { SectionDefinition } from '../types/public';
+import type { SectionDefinition } from '../types/public.js';
 
 /**
  * Validate user inputs for security-specific concerns that Joi can't handle

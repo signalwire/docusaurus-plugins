@@ -9,10 +9,10 @@ import * as path from 'path';
 
 import * as fs from 'fs-extra';
 
-import { LLMS_TXT_FILENAME, LLMS_FULL_TXT_FILENAME } from '../constants';
+import { LLMS_TXT_FILENAME, LLMS_FULL_TXT_FILENAME } from '../constants.js';
 
-import type { ProcessedAttachment } from './attachment-processor';
-import type { Logger } from '../types';
+import type { ProcessedAttachment } from './attachment-processor.js';
+import type { Logger } from '../types/index.js';
 
 /**
  * Appends attachment information to the generated llms.txt and

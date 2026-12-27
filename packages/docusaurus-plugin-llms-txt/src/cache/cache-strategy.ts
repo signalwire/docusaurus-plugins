@@ -5,10 +5,10 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-import { HASH_DISPLAY_LENGTH, CACHE_MESSAGES } from '../constants';
+import { HASH_DISPLAY_LENGTH, CACHE_MESSAGES } from '../constants.js';
 
-import type { PluginOptions, Logger, CacheSchema } from '../types';
-import type { CacheManager } from './cache';
+import type { CacheManager } from './cache.js';
+import type { PluginOptions, Logger, CacheSchema } from '../types/index.js';
 
 /**
  * Cache strategy analysis result

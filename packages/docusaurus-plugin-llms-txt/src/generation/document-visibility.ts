@@ -5,7 +5,7 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-import type { CacheSchema, DocInfo, Logger } from '../types';
+import type { CacheSchema, DocInfo, Logger } from '../types/index.js';
 
 /**
  * Remove unlisted Docusaurus content from generated LLM indexes while leaving

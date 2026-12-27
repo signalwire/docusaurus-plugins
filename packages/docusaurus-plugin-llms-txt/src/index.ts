@@ -4,35 +4,51 @@
  * This source code is licensed under the MIT license found in the
  * LICENSE file in the root directory of this source tree.
  */
-import { flattenRoutes, normalizeUrl } from '@docusaurus/utils';
+import path from 'path';
+
+import {
+  aliasedSitePathToRelativePath,
+  flattenRoutes,
+  normalizeUrl,
+} from '@docusaurus/utils';
 import * as fs from 'fs-extra';
 
-import { registerLlmsTxt, registerLlmsTxtClean } from './cli/command';
+import { registerLlmsTxt, registerLlmsTxtClean } from './cli/command.js';
 import {
   getConfig,
   getMarkdownConfig,
   getUiConfig,
   validateUserInputs,
   collectAllAttachments,
-} from './config';
-import { ERROR_MESSAGES, PLUGIN_NAME } from './constants';
-import { generateCopyContentJson } from './copy-button/json-generator';
-import { collectUnlistedRoutePaths } from './discovery/content-visibility';
-import { getErrorMessage, createConfigError, isPluginError } from './errors';
-import { PathManager } from './filesystem/paths';
-import { createPluginLogger } from './logging';
-import { orchestrateProcessing } from './orchestrator';
-import { AttachmentProcessor } from './processing/attachment-processor';
-import { pluginOptionsSchema } from './types';
+} from './config/index.js';
+import { ERROR_MESSAGES, PLUGIN_NAME } from './constants.js';
+import { generateCopyContentJson } from './copy-button/json-generator.js';
+import {
+  collectSourceFiles,
+  collectUnlistedRoutePaths,
+} from './discovery/content-visibility.js';
+import {
+  getErrorMessage,
+  createConfigError,
+  isPluginError,
+} from './errors/index.js';
+import { PathManager } from './filesystem/paths.js';
+import { assertNoTags, usesLlmsTags } from './llms-tags.js';
+import { createPluginLogger } from './logging/index.js';
+import { orchestrateProcessing } from './orchestrator.js';
+import { AttachmentProcessor } from './processing/attachment-processor.js';
+import { pluginOptionsSchema } from './types/index.js';
 
-import type { ProcessedAttachment } from './processing/attachment-processor';
-import type { PluginOptions } from './types';
+import type { ProcessedAttachment } from './processing/attachment-processor.js';
+import type { PluginOptions } from './types/index.js';
 import type {
   LoadContext,
   Plugin,
   PluginRouteConfig,
   RouteConfig,
 } from '@docusaurus/types';
+
+export { withLlmsTags } from './llms-tags.js';
 
 /** Public plugin configuration type exposed from the package root. */
 export type Options = PluginOptions;
@@ -168,12 +184,12 @@ function enhanceRoutesWithPluginInfo(
 }
 
 /**
- * Docusaurus plugin to generate Markdown versions of HTML pages and an
- * llms.txt index file.
+ * Docusaurus plugin to export pages as Markdown, with an llms.txt index.
  *
- * This plugin runs after the build process and:
- * 1. Processes routes from Docusaurus to find relevant content
- * 2. Converts HTML pages to Markdown using rehype/remark
+ * It runs after the build and:
+ * 1. Compiles pages with a Markdown file through Docusaurus's MDX pipeline
+ *    and writes the result as plain Markdown
+ * 2. Converts all other pages from their built HTML
  * 3. Creates an llms.txt index file with links to all documents
  */
 export default function llmsTxtPlugin(
@@ -240,14 +256,34 @@ export default function llmsTxtPlugin(
     // The plugin only provides data via global data, the theme package
     // handles UI
 
-    async postBuild({
-      outDir,
-      siteDir,
-      generatedFilesDir,
-      siteConfig,
-      routes,
-      plugins,
-    }): Promise<void> {
+    // Before the bundler starts, so that no tag gets into the site
+    async allContentLoaded({ allContent }): Promise<void> {
+      const { siteDir, siteConfig } = context;
+      if (usesLlmsTags(siteConfig.markdown)) {
+        return;
+      }
+      for (const source of collectSourceFiles(allContent)) {
+        const filePath = path.join(
+          siteDir,
+          aliasedSitePathToRelativePath(source)
+        );
+        assertNoTags(
+          { filePath, fileContent: await fs.readFile(filePath, 'utf8') },
+          siteConfig.markdown
+        );
+      }
+    },
+
+    async postBuild(props): Promise<void> {
+      const {
+        outDir,
+        siteDir,
+        generatedFilesDir,
+        siteConfig,
+        routes,
+        plugins,
+        localizationDir,
+      } = props;
       const log = createPluginLogger(config);
 
       log.debug(`outDir: ${outDir}`);
@@ -281,7 +317,9 @@ export default function llmsTxtPlugin(
         }
 
         // Create cache manager to capture enhanced metadata immediately
-        const cacheManager = new (await import('./cache/cache')).CacheManager(
+        const cacheManager = new (
+          await import('./cache/cache.js')
+        ).CacheManager(
           siteDir,
           generatedFilesDir,
           config,
@@ -324,6 +362,7 @@ export default function llmsTxtPlugin(
             generatedFilesDir,
             config,
             siteConfig,
+            build: { plugins, routes: enhancedRoutes, localizationDir },
             outDir,
             logger: log,
             contentSelectors: markdownConfig.contentSelectors,
@@ -354,6 +393,18 @@ export default function llmsTxtPlugin(
             config
           );
         }
+
+        await config.afterExport?.({
+          ...props,
+          pages: result.docs.map(
+            ({ routePath, title, description, markdownFile }) => ({
+              routePath,
+              title,
+              description,
+              markdownPath: markdownFile && path.join(outDir, markdownFile),
+            })
+          ),
+        });
 
         log.success(
           `Plugin completed successfully - processed ${result.processedCount} documents`

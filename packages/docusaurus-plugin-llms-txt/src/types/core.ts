@@ -5,13 +5,18 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-import type { ContentType } from '../constants';
+import type { ContentType } from '../constants.js';
 import type {
   PluginOptions,
   Logger,
   PluginInput,
   OptionalLink,
-} from './public';
+} from './public.js';
+import type {
+  DocusaurusConfig,
+  LoadedPlugin,
+  PluginRouteConfig,
+} from '@docusaurus/types';
 import type { Root } from 'hast';
 import type { Options as RemarkGfmOptions } from 'remark-gfm';
 import type { Options as RemarkStringifyOptions } from 'remark-stringify';
@@ -19,6 +24,9 @@ import type { Options as RemarkStringifyOptions } from 'remark-stringify';
 // ============================================================================
 // CACHE AND FILE SYSTEM TYPES
 // ============================================================================
+
+/** A page's Markdown or MDX file, or its built HTML. */
+export type ProcessingBackend = 'html' | 'source';
 
 /**
  * Cached route information with metadata for filtering
@@ -31,6 +39,10 @@ export interface CachedRouteInfo {
   readonly hash?: string;
   readonly markdownFile?: string;
   readonly plugin?: string;
+  /** Source path relative to the Docusaurus site directory, when available. */
+  readonly sourceFilePath?: string;
+  /** What the page's Markdown was made from. */
+  readonly processingBackend?: ProcessingBackend;
 
   // NEW: Metadata for cache-based filtering
   readonly contentType: ContentType;
@@ -45,7 +57,6 @@ export interface CachedRouteInfo {
  */
 export interface CacheSchema {
   readonly schemaVersion: number;
-  readonly pluginVersion: string;
   readonly configHash: string;
   readonly routes: readonly CachedRouteInfo[];
 }
@@ -74,6 +85,7 @@ export interface DocInfo {
   readonly htmlPath?: string;
   readonly markdownFile?: string;
   readonly markdownContent?: string;
+  readonly processingBackend?: ProcessingBackend;
 }
 
 /**
@@ -109,13 +121,36 @@ export interface EffectiveConfig extends PluginOptions {
 // ============================================================================
 
 /**
+ * The parts of the Docusaurus site configuration the plugin reads
+ */
+export type SiteConfig = Pick<
+  DocusaurusConfig,
+  | 'title'
+  | 'url'
+  | 'baseUrl'
+  | 'trailingSlash'
+  | 'staticDirectories'
+  | 'markdown'
+>;
+
+/** What of a Docusaurus build the exports depend on. */
+export interface SiteBuild {
+  readonly plugins: readonly LoadedPlugin[];
+  /** Every page route, also those without an export. */
+  readonly routes: readonly PluginRouteConfig[];
+  readonly localizationDir: string;
+}
+
+/**
  * Configuration for the processing orchestrator
  */
 export interface ProcessingConfig {
   readonly siteDir: string;
   readonly generatedFilesDir: string;
   readonly config: PluginOptions;
-  readonly siteConfig: { title?: string; url: string; baseUrl: string };
+  readonly siteConfig: SiteConfig;
+  /** Undefined for the CLI, which runs without the site's content. */
+  readonly build?: SiteBuild;
   readonly outDir: string;
   readonly logger: Logger;
   readonly contentSelectors: readonly string[];
@@ -171,15 +206,6 @@ export interface MarkdownConversionOptions {
   readonly remarkPlugins?: readonly PluginInput[];
   // Route lookup table for link resolution
   readonly routeLookup?: Map<string, CachedRouteInfo>;
-}
-
-/**
- * Result of content conversion
- */
-export interface ConversionResult {
-  readonly content: string;
-  readonly title: string;
-  readonly description: string;
 }
 
 /**
